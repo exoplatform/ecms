@@ -25,6 +25,7 @@ import org.exoplatform.commons.testing.BaseExoContainerTestSuite;
 import org.exoplatform.commons.testing.ConfigTestCase;
 import org.exoplatform.services.wcm.search.base.BaseSearchTest;
 import org.exoplatform.services.wcm.search.connector.FileIndexerActionTest;
+import org.exoplatform.services.wcm.search.connector.FileSearchContributionsTest;
 import org.exoplatform.services.wcm.search.connector.FileindexingConnectorMappingTest;
 import org.exoplatform.services.wcm.search.connector.TestFileSearchServiceConnector;
 import org.exoplatform.services.wcm.search.upgrade.TranscribedFilesReindexUpgradePluginTest;
@@ -41,6 +42,7 @@ import org.exoplatform.services.wcm.search.upgrade.TranscribedFilesReindexUpgrad
         TestFileSearchServiceConnector.class,
         FileIndexerActionTest.class,
         FileindexingConnectorMappingTest.class,
+        FileSearchContributionsTest.class,
         TranscribedFilesReindexUpgradePluginTest.class,
         TestFileSearchRestService.class
 })
