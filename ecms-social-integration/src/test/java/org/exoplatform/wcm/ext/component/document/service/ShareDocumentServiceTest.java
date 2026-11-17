@@ -109,6 +109,16 @@ public class ShareDocumentServiceTest {
                                                         activityManager,
                                                         spaceService,
                                                         sessionProviderService));
+    // The document's space allows every grant: these tests pin the read check
+    org.exoplatform.services.cms.documents.security.DocumentSpaceGuard guard = org.mockito.Mockito.mock(org.exoplatform.services.cms.documents.security.DocumentSpaceGuard.class);
+    org.exoplatform.services.cms.documents.security.DocumentGrantOperation grantOperation = org.mockito.Mockito.mock(org.exoplatform.services.cms.documents.security.DocumentGrantOperation.class);
+    org.mockito.Mockito.lenient()
+                         .when(guard.newGrantOperation(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                         .thenReturn(grantOperation);
+    org.mockito.Mockito.lenient()
+                         .when(grantOperation.canGrant(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                         .thenReturn(true);
+    org.mockito.Mockito.doReturn(guard).when(shareDocumentService).getDocumentSpaceGuard();
     doReturn(true).when(shareDocumentService).canRead(SHARER, WORKSPACE, READABLE_ID);
     doReturn(false).when(shareDocumentService).canRead(SHARER, WORKSPACE, UNREADABLE_ID);
 

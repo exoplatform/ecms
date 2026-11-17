@@ -16,6 +16,8 @@
  */
 package org.exoplatform.services.attachments.listener;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -32,6 +34,8 @@ import javax.jcr.Node;
 
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
+import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -114,7 +118,18 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
     when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(inherited.getPath()),
                                                                                        attachment(own.getPath()),
                                                                                        attachment(partial.getPath())));
-    listener = new UpdateContentPermissionsListener(repositoryService, attachmentStorage);
+    // The space decisions are UpdateContentPermissionsListenerGrantTest's: here
+    // every grant is allowed
+    DocumentGrantOperation grantOperation = mock(DocumentGrantOperation.class);
+    when(grantOperation.canGrant(any(), anyString())).thenReturn(true);
+    DocumentSpaceGuard documentSpaceGuard = mock(DocumentSpaceGuard.class);
+    when(documentSpaceGuard.newGrantOperation(any(), anyString())).thenReturn(grantOperation);
+    listener = new UpdateContentPermissionsListener(repositoryService, attachmentStorage) {
+      @Override
+      protected DocumentSpaceGuard getDocumentSpaceGuard() {
+        return documentSpaceGuard;
+      }
+    };
   }
 
   @Override
