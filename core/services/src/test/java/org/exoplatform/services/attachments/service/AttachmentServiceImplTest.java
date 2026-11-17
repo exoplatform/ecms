@@ -443,6 +443,25 @@ public class AttachmentServiceImplTest {
     verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
   }
 
+  /**
+   * The entity type's plugin links the attachment on behalf of the user
+   * linking it, named by the service. Mutant: the user-less form leaves the
+   * plugin to guess the user from the thread.
+   */
+  @Test
+  public void linkNamesTheUserToTheEntityTypePlugin() throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+    when(aclPlugin.canEdit(USER_IDENTITY_ID, ENTITY_TYPE, String.valueOf(ENTITY_ID))).thenReturn(true);
+    AttachmentEntityTypePlugin plugin = mock(AttachmentEntityTypePlugin.class);
+    when(plugin.getlinkedAttachments(ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID, "john")).thenReturn(List.of("link-id"));
+    doReturn(plugin).when(attachmentService).getAttachmentEntityTypePlugin(ENTITY_TYPE);
+    doReturn(new Attachment()).when(attachmentService).getAttachmentByIdByEntity(ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID, USER_IDENTITY_ID);
+
+    attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+
+    verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, ENTITY_TYPE, "link-id");
+  }
+
   private static Attachment visible(String attachmentId) {
     return attachment(attachmentId, true);
   }
