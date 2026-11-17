@@ -134,12 +134,22 @@ public class ActivityListenerTest {
     when(membershipHandler.findMembershipsByUserAndGroup(PUBLISHER, SPACE_GROUP)).thenReturn(List.of(membership));
     when(organizationService.getMembershipHandler()).thenReturn(membershipHandler);
 
-    activityListener = new ActivityListener(spaceService,
+    activityListener = org.mockito.Mockito.spy(new ActivityListener(spaceService,
                                             sessionProviderService,
                                             repositoryService,
                                             shareDocumentService,
                                             organizationService,
-                                            identityManager);
+                                            identityManager));
+    // The document's space allows every grant: these tests pin the read check
+    org.exoplatform.services.cms.documents.security.DocumentSpaceGuard guard = org.mockito.Mockito.mock(org.exoplatform.services.cms.documents.security.DocumentSpaceGuard.class);
+    org.exoplatform.services.cms.documents.security.DocumentGrantOperation grantOperation = org.mockito.Mockito.mock(org.exoplatform.services.cms.documents.security.DocumentGrantOperation.class);
+    org.mockito.Mockito.lenient()
+                         .when(guard.newGrantOperation(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                         .thenReturn(grantOperation);
+    org.mockito.Mockito.lenient()
+                         .when(grantOperation.canGrant(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                         .thenReturn(true);
+    org.mockito.Mockito.doReturn(guard).when(activityListener).getDocumentSpaceGuard();
   }
 
   @After
