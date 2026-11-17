@@ -140,7 +140,10 @@ public class AttachmentServiceImpl implements AttachmentService {
     checkCanEditEntity(userIdentityId, entityType, entityId);
     checkCanReadAttachment(attachmentId);
 
-    List<String> attachmentIds = getAttachmentEntityTypePlugin(entityType).getlinkedAttachments(entityType, entityId, attachmentId);
+    List<String> attachmentIds = getAttachmentEntityTypePlugin(entityType).getlinkedAttachments(entityType,
+                                                                                               entityId,
+                                                                                               attachmentId,
+                                                                                               userIdentity.getRemoteId());
 
     for (String attachment : attachmentIds) {
       attachmentStorage.linkAttachmentToEntity(entityId, entityType, attachment);
