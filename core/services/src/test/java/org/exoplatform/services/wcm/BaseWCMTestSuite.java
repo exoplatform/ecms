@@ -28,6 +28,7 @@ import org.exoplatform.ecm.webui.TestUtils;
 import org.exoplatform.services.attachments.listener.AttachmentViewListenerTest;
 import org.exoplatform.services.attachments.listener.NoteAttachmentUpdateListenerTest;
 import org.exoplatform.services.attachments.listener.TestUpdateContentPermissionsListenerAccessList;
+import org.exoplatform.services.attachments.listener.UpdateContentPermissionsListenerGrantTest;
 import org.exoplatform.services.attachments.listener.UpdateContentPermissionsListenerTest;
 import org.exoplatform.services.attachments.service.ActivityFilesDownloadTest;
 import org.exoplatform.services.attachments.service.AttachmentServiceTest;
@@ -60,6 +61,9 @@ import org.exoplatform.services.document.test.TestPPTDocumentReader;
 import org.exoplatform.services.document.test.TestPropertiesExtracting;
 import org.exoplatform.services.document.test.TestTextPlainDocumentReader;
 import org.exoplatform.services.document.test.TestXMLDocumentReader;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuardRepositoryTest;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuardTest;
+import org.exoplatform.services.cms.webdav.WebDavServiceImplAccessListTest;
 import org.exoplatform.services.ecm.dms.cms.TestCmsService;
 import org.exoplatform.services.ecm.dms.configuration.TestDMSConfigurationService;
 import org.exoplatform.services.ecm.dms.documents.TestTrashService;
@@ -144,7 +148,11 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   TestTextPlainDocumentReader.class,
   TestXMLDocumentReader.class,
   UtilsTest.class,
-  UtilsHiddenInTrashTest.class
+  UtilsHiddenInTrashTest.class,
+  DocumentSpaceGuardTest.class,
+  DocumentSpaceGuardRepositoryTest.class,
+  UpdateContentPermissionsListenerGrantTest.class,
+  WebDavServiceImplAccessListTest.class
 })
 @ConfigTestCase(BaseWCMTestCase.class)
 public class BaseWCMTestSuite extends BaseExoContainerTestSuite {
