@@ -3,6 +3,8 @@ package org.exoplatform.wcm.ext.component.activity.listener;
 import org.apache.commons.lang3.StringUtils;
 import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -123,6 +125,9 @@ public class ActivityListener extends ActivityListenerPlugin {
         }
         if (memberships != null) {
           String posterUsername = getPosterUsername(activity);
+          DocumentGrantOperation grantOperation =
+                                                getDocumentSpaceGuard().newGrantOperation(currentUserId,
+                                                                                          DocumentGrantOperation.SOURCE_ACTIVITY_POST);
           for (String nodeUuid : uuidNodes) {
             if (posterUsername == null || !shareDocumentService.canRead(posterUsername, workspaceName, nodeUuid)) {
               LOG.warn("Document {} named by activity {} not given to space {}: its poster {} can't read it",
@@ -134,7 +139,6 @@ public class ActivityListener extends ActivityListenerPlugin {
             }
             try {
               node = session.getNodeByUUID(nodeUuid);
-
               for (Membership membership : memberships) {
                 organizationalIdentity = new MembershipEntry(membership.getGroupId(), membership.getMembershipType()).toString();
 
@@ -145,7 +149,16 @@ public class ActivityListener extends ActivityListenerPlugin {
                     // Nor does the share service share what the user saving the activity cannot read
                     break;
                   }
-                  if (trashService.isInTrash(document)) {
+                  String target = "*:" + targetSpace.getGroupId();
+                  boolean inTrash = trashService.isInTrash(document);
+                  // A document in the trash that holds the space's own READ
+                  // entry is due no grant: its restore leaves that entry in
+                  // place. Another grant is due, now or at the restore: the
+                  // document's space decides it
+                  if ((inTrash && DocumentGrantOperation.holdsRead(document, target)) || !grantOperation.canGrant(document, target)) {
+                    break;
+                  }
+                  if (inTrash) {
                     // A document in the trash is shared to no space: the
                     // space is kept for its restore, which shares it.
                     trashService.keepSpaceShare(document, targetSpace.getGroupId());
@@ -231,4 +244,9 @@ public class ActivityListener extends ActivityListenerPlugin {
   @Override
   public void likeComment(ActivityLifeCycleEvent activityLifeCycleEvent) {
   }
+
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
 }

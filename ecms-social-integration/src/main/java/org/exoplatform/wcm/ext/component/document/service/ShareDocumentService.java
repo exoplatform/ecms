@@ -37,6 +37,8 @@ import org.exoplatform.commons.utils.ISO8601;
 import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -371,6 +373,9 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
       }
       Map<String, String> templateParams = new HashMap<>();
       concatenateParam(templateParams, "originalActivityId", originalActivityId);
+      DocumentGrantOperation grantOperation =
+                                            getDocumentSpaceGuard().newGrantOperation(posterUsername,
+                                                                                      DocumentGrantOperation.SOURCE_ACTIVITY_SHARE);
       if (originalActivityFilesIds != null && originalActivityFilesIds.length > 0) {
         for (int i = 0; i < originalActivityFilesIds.length; i++) {
           String originalActivityFileWorkspace = "collaboration";
@@ -393,6 +398,20 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
                                                                                           .getSession(originalActivityFileWorkspace,
                                                                                                       repoService.getCurrentRepository());
           Node originalActivityFileNode = originalActivityFileNodeSession.getNodeByIdentifier(originalActivityFilesIds[i]);
+          // A shortcut gives access to its document: what the document holds
+          // decides, never the shortcut's own list
+          Node document = getSharedDocument(originalActivityFileNode);
+          if (document == null) {
+            continue;
+          }
+          String target = "*:" + targetSpace.getGroupId();
+          boolean targetHeld = DocumentGrantOperation.holdsRead(document, target);
+          if (!targetHeld && !grantOperation.canGrant(document, target)) {
+            // The activity is shared without giving the target space access to
+            // this document; a space whose own READ entry the document holds
+            // needs no decision
+            continue;
+          }
 
           String targetSpaceFileNodeUUID = publishDocumentToSpace(targetSpace.getGroupId(),
                                                                   originalActivityFileNode,
@@ -402,8 +421,11 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
           if (StringUtils.isEmpty(targetSpaceFileNodeUUID)) {
             // Nothing was shared, such as a document in the trash: the activity
             // names the other files only, and a document in the trash that the
-            // poster reads keeps the space for its restore, which shares it.
-            keepSpaceShareForRestore(originalActivityFileNode, targetSpace.getGroupId(), posterUsername);
+            // poster reads keeps the space for its restore, which shares it,
+            // unless the document holds the space's own READ entry already.
+            if (!targetHeld) {
+              keepSpaceShareForRestore(originalActivityFileNode, targetSpace.getGroupId(), posterUsername);
+            }
             continue;
           }
           Node targetSpaceFileNode = originalActivityFileNode.getSession().getNodeByUUID(targetSpaceFileNodeUUID);
@@ -553,6 +575,21 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
   }
 
   /**
+   * @param node a file of a shared activity, read from the system session
+   * @return the document it shares, the target of a shortcut read from the
+   *         system session, or null when a shortcut's document can't be read:
+   *         there is nothing to share, and the other files still are
+   */
+  private Node getSharedDocument(Node node) {
+    try {
+      return node.isNodeType(NodetypeConstant.EXO_SYMLINK) ? linkManager.getTarget(node, true) : node;
+    } catch (RepositoryException e) {
+      LOG.warn("A file of a shared activity is not shared: the document of its shortcut can't be read", e);
+      return null;
+    }
+  }
+
+  /**
    * Keeps the space a shared activity is shared to on a document of the trash,
    * so that the document's restore shares it with that space. A shortcut
    * stands for its target, read from the system session. The space is kept
@@ -685,4 +722,9 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
     }
     return StringUtils.EMPTY;
   }
+
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
 }
