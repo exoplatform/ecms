@@ -41,6 +41,8 @@ import org.junit.Test;
 import org.mockito.InOrder;
 
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlList;
@@ -144,6 +146,12 @@ public class ActivityListenerTrashTest {
     when(identityManager.getIdentity("1")).thenReturn(poster);
     when(shareDocumentService.canRead(eq("john"), eq("collaboration"), anyString())).thenReturn(true);
     trashService = mock(TrashService.class);
+    // The document's space allows every grant: ActivityListenerSpaceGrantTest
+    // pins its refusals
+    DocumentGrantOperation grantOperation = mock(DocumentGrantOperation.class);
+    when(grantOperation.canGrant(any(), anyString())).thenReturn(true);
+    DocumentSpaceGuard documentSpaceGuard = mock(DocumentSpaceGuard.class);
+    when(documentSpaceGuard.newGrantOperation(any(), anyString())).thenReturn(grantOperation);
     listener = new ActivityListener(spaceService,
                                     sessionProviderService,
                                     repositoryService,
@@ -151,7 +159,12 @@ public class ActivityListenerTrashTest {
                                     organizationService,
                                     identityManager,
                                     trashService,
-                                    linkManager);
+                                    linkManager) {
+      @Override
+      protected DocumentSpaceGuard getDocumentSpaceGuard() {
+        return documentSpaceGuard;
+      }
+    };
   }
 
   @After

@@ -26,6 +26,8 @@ import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
 import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -53,6 +55,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.AccessControlException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -123,12 +126,22 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
       if (content != null) {
         attachmentsIds.addAll(extractImageAttachmentUuidOrPath(content));
       }
-      updateNodePermissions(attachmentsIds, audience, spaces, userIdentity, sessionProviderService);
+      updateNodePermissions(attachmentsIds,
+                            audience,
+                            spaces,
+                            userIdentity,
+                            sessionProviderService,
+                            getDocumentSpaceGuard().newGrantOperation(userIdentity.getUserId(),
+                                                                      DocumentGrantOperation.SOURCE_NEWS));
     } finally {
       // Give the rest of the caller's thread back the session provider it had
       sessionProviderService.setSessionProvider(null, currentSessionProvider);
       sessionProvider.close();
     }
+  }
+
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
   }
 
   private List<String> extractImageAttachmentUuidOrPath(String content) {
@@ -173,7 +186,8 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
                                      String audience,
                                      List<Space> spaces,
                                      Identity userIdentity,
-                                     SessionProviderService sessionProviderService) throws RepositoryException {
+                                     SessionProviderService sessionProviderService,
+                                     DocumentGrantOperation grantOperation) throws RepositoryException {
 
     Session session = Utils.getSystemSession(sessionProviderService, repositoryService);
     if (!CollectionUtils.isEmpty(identifiers)) {
@@ -183,18 +197,31 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
                                                              repositoryService.getCurrentRepository());
         for (String attachmentId : identifiers) {
           Node attachmentNode = getNodeReadByUser(session, userSession, attachmentId);
-          if (attachmentNode != null && trashService.isInTrash(attachmentNode)) {
-            keepAccessForRestore(userSession, attachmentNode, audience, spaces);
-          } else if (attachmentNode != null && !attachmentNode.getPath().startsWith(QUARANTINE)) {
+          if (attachmentNode == null) {
+            continue;
+          }
+          // A target whose own READ entry the node holds is due no grant:
+          // nothing is decided for it. The node gets an access list of its
+          // own only for a write: adding one copies its folder's entries as
+          // its own, which a refused grant must not leave behind
+          Set<String> heldTargets = getHeldTargets(attachmentNode, spaces, audience);
+          if (trashService.isInTrash(attachmentNode)) {
+            keepAccessForRestore(userSession, attachmentNode, audience, spaces, heldTargets, grantOperation);
+          } else if (!attachmentNode.getPath().startsWith(QUARANTINE)) {
             if (spaces != null) {
               for (Space space : spaces) {
-                grantRead(attachmentNode, "*:" + space.getGroupId());
+                String target = "*:" + space.getGroupId();
+                if (heldTargets.contains(target) || grantOperation.canGrant(attachmentNode, target)) {
+                  grantRead(attachmentNode, target);
+                }
               }
             }
             // No audience (a draft, or an article posted without publication): the all-users entry is left as it is.
             // It is given to a node, or taken away from it, only where the user can change its permissions
             if (ALL_AUDIENCE.equals(audience)) {
-              if (!isReadByAllUsers(attachmentNode) && canChangePermissions(userSession, attachmentNode)) {
+              if (!isReadByAllUsers(attachmentNode)
+                  && canChangePermissions(userSession, attachmentNode)
+                  && (heldTargets.contains(ANY) || grantOperation.canGrant(attachmentNode, ANY))) {
                 grantRead(attachmentNode, ANY);
               }
             } else if (StringUtils.isNotEmpty(audience)
@@ -329,18 +356,30 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
    * kept and from a document that has permissions of its own. As for a document
    * out of the trash, the all-users access is kept or withdrawn only where the
    * user can change its permissions.
+   * <p>
+   * The restore gives what is kept as the system, without the user who asked
+   * for it: the document's space decides each target here, for that user. A
+   * target it refuses is not kept, nor is one whose own READ entry the document
+   * holds, which its restore leaves in place and which needs no decision.
    */
   private void keepAccessForRestore(Session userSession,
                                     Node attachmentNode,
                                     String audience,
-                                    List<Space> spaces) throws RepositoryException {
+                                    List<Space> spaces,
+                                    Set<String> heldTargets,
+                                    DocumentGrantOperation grantOperation) throws RepositoryException {
     if (spaces != null) {
       for (Space space : spaces) {
-        trashService.keepReadAccess(attachmentNode, "*:" + space.getGroupId());
+        String target = "*:" + space.getGroupId();
+        if (!heldTargets.contains(target) && grantOperation.canGrant(attachmentNode, target)) {
+          trashService.keepReadAccess(attachmentNode, target);
+        }
       }
     }
     if (ALL_AUDIENCE.equals(audience)) {
-      if (canChangePermissions(userSession, attachmentNode)) {
+      if (!heldTargets.contains(ANY)
+          && canChangePermissions(userSession, attachmentNode)
+          && grantOperation.canGrant(attachmentNode, ANY)) {
         trashService.keepReadAccess(attachmentNode, ANY);
       }
     } else if (StringUtils.isNotEmpty(audience) && canChangePermissions(userSession, attachmentNode)) {
@@ -350,5 +389,22 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
       }
     }
     attachmentNode.save();
+  }
+
+  /**
+   * @return the targets of the grants whose own READ entry the node holds,
+   *         read before the node gets an access list of its own: adding one
+   *         copies its folder's entries as the node's own
+   */
+  private static Set<String> getHeldTargets(Node node, List<Space> spaces, String audience) {
+    Set<String> targets = new HashSet<>();
+    if (spaces != null) {
+      spaces.forEach(space -> targets.add("*:" + space.getGroupId()));
+    }
+    if (ALL_AUDIENCE.equals(audience)) {
+      targets.add(ANY);
+    }
+    targets.removeIf(target -> !DocumentGrantOperation.holdsRead(node, target));
+    return targets;
   }
 }
