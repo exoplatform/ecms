@@ -31,6 +31,7 @@ import javax.jcr.Node;
 
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.listener.Event;
@@ -90,7 +91,7 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
     when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(inherited.getPath()),
                                                                                        attachment(own.getPath()),
                                                                                        attachment(partial.getPath())));
-    listener = new UpdateContentPermissionsListener(repositoryService, attachmentStorage);
+    listener = new UpdateContentPermissionsListener(repositoryService, attachmentStorage, getService(TrashService.class));
   }
 
   @Override
