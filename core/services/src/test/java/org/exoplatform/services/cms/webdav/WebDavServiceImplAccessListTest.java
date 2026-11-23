@@ -183,7 +183,7 @@ public class WebDavServiceImplAccessListTest {
 
   @Test
   public void testUncheckoutLeavesTheAccessListToAMemberTheSpaceAllows() throws Exception {
-    when(guard.canManageAccess(document, "mary", null)).thenReturn(true);
+    when(guard.getAccessListChangeRefusal(document, "mary", null)).thenReturn(null);
     Response restored = Response.ok().build();
     doReturn(restored).when(webDavService).restoreCheckedOutVersion(any(), any(), any(), any());
 
