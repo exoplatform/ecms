@@ -26,6 +26,7 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.when;
 
 import java.security.AccessControlException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -54,6 +56,7 @@ import org.exoplatform.container.PortalContainer;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
 import org.exoplatform.services.attachments.utils.Utils;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.AccessControlList;
@@ -83,6 +86,8 @@ public class UpdateContentPermissionsListenerTest {
   private RepositoryService                 repositoryService;
 
   private AttachmentStorage                 attachmentStorage;
+
+  private TrashService                      trashService;
 
   private ManageableRepository              repository;
 
@@ -137,7 +142,8 @@ public class UpdateContentPermissionsListenerTest {
     utils.when(() -> Utils.getSystemSession(sessionProviderService, repositoryService)).thenReturn(systemSession);
     utils.when(() -> Utils.getCurrentWorkspace(repositoryService)).thenReturn(WORKSPACE);
     utils.when(() -> Utils.getUserSessionProvider(repositoryService, userIdentity)).thenReturn(userSessionProvider);
-    listener = new UpdateContentPermissionsListener(repositoryService, attachmentStorage);
+    trashService = mock(TrashService.class);
+    listener = new UpdateContentPermissionsListener(repositoryService, attachmentStorage, trashService);
   }
 
   @After
@@ -228,6 +234,51 @@ public class UpdateContentPermissionsListenerTest {
 
     verify(node).removePermission("any", PermissionType.READ);
     verify(node, never()).setPermission("any", new String[] { PermissionType.READ });
+  }
+
+  @Test
+  public void testATrashedDocumentIsGivenNoAccess() throws Exception {
+    ExtendedNode trashedNode = trashedNode("123", true);
+    when(trashedNode.canAddMixin(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(true);
+
+    listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData("all")));
+
+    verify(trashedNode, never()).addMixin(anyString());
+    verify(trashedNode, never()).setPermission(anyString(), any(String[].class));
+    verify(trashedNode, never()).removePermission(anyString(), anyString());
+    verify(trashedNode, never()).save();
+  }
+
+  @Test
+  public void testATrashedDocumentWithPermissionsOfItsOwnLosesTheAllUsersAccess() throws Exception {
+    ExtendedNode trashedNode = trashedNode("123", true);
+
+    listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData("space")));
+
+    verify(trashedNode).removePermission("any", PermissionType.READ);
+    verify(trashedNode).save();
+    verify(trashedNode, never()).setPermission(anyString(), any(String[].class));
+  }
+
+  @Test
+  public void testATrashedDocumentWithoutPermissionsOfItsOwnIsLeftAsItIs() throws Exception {
+    ExtendedNode trashedNode = trashedNode("123", false);
+
+    listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData("space")));
+
+    verify(trashedNode, never()).removePermission(anyString(), anyString());
+    verify(trashedNode, never()).setPermission(anyString(), any(String[].class));
+    verify(trashedNode, never()).save();
+  }
+
+  @Test
+  public void testATrashedDocumentKeepsItsAllUsersAccessWhenNoAudienceIsGiven() throws Exception {
+    ExtendedNode trashedNode = trashedNode("123", true);
+
+    listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData(null)));
+
+    verify(trashedNode, never()).removePermission(anyString(), anyString());
+    verify(trashedNode, never()).save();
   }
 
   @Test
@@ -428,6 +479,32 @@ public class UpdateContentPermissionsListenerTest {
 
   private Map<String, Object> eventData() {
     return Map.of("user", "john", "entityId", "1", "entityType", "WIKI_DRAFT_PAGES", "audience", "space", "spaces", List.of());
+  }
+
+  /**
+   * An article of the space /spaces/test, published to the given audience,
+   * whose attachment is the node 123
+   */
+  private Map<String, Object> spaceAndAudienceData(String audience) throws Exception {
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_PAGE_VERSIONS")).thenReturn(List.of(attachment("123")));
+    Space space = new Space();
+    space.setGroupId("/spaces/test");
+    Map<String, Object> data = new HashMap<>();
+    data.put("user", "john");
+    data.put("entityId", "1");
+    data.put("entityType", "WIKI_PAGE_VERSIONS");
+    data.put("spaces", List.of(space));
+    data.put("audience", audience);
+    return data;
+  }
+
+  private ExtendedNode trashedNode(String uuid, boolean hasPermissionsOfItsOwn) throws Exception {
+    ExtendedNode node = nodeWithAccessList();
+    when(node.getPath()).thenReturn("/Trash/Groups/spaces/test/attachment");
+    when(node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(hasPermissionsOfItsOwn);
+    when(systemSession.getNodeByUUID(uuid)).thenReturn(node);
+    when(trashService.isInTrash(node)).thenReturn(true);
+    return node;
   }
 
   /**
