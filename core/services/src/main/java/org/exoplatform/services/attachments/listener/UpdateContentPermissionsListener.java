@@ -25,6 +25,7 @@ import org.exoplatform.container.PortalContainer;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
 import org.exoplatform.services.attachments.utils.Utils;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -65,6 +66,8 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
 
   private final AttachmentStorage attachmentStorage;
 
+  private final TrashService           trashService;
+
 
   public static final String           QUARANTINE           = "/Quarantine/";
 
@@ -84,9 +87,12 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
 
   private static final Log             LOG                  = ExoLogger.getLogger(UpdateContentPermissionsListener.class);
 
-  public UpdateContentPermissionsListener(RepositoryService repositoryService, AttachmentStorage attachmentStorage) {
+  public UpdateContentPermissionsListener(RepositoryService repositoryService,
+                                          AttachmentStorage attachmentStorage,
+                                          TrashService trashService) {
     this.repositoryService = repositoryService;
     this.attachmentStorage = attachmentStorage;
+    this.trashService = trashService;
   }
 
   @Override
@@ -177,7 +183,9 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
                                                              repositoryService.getCurrentRepository());
         for (String attachmentId : identifiers) {
           Node attachmentNode = getNodeReadByUser(session, userSession, attachmentId);
-          if (attachmentNode != null && !attachmentNode.getPath().startsWith(QUARANTINE)) {
+          if (attachmentNode != null && trashService.isInTrash(attachmentNode)) {
+            withdrawAllUsersAccess(userSession, attachmentNode, audience);
+          } else if (attachmentNode != null && !attachmentNode.getPath().startsWith(QUARANTINE)) {
             if (spaces != null) {
               for (Space space : spaces) {
                 grantRead(attachmentNode, "*:" + space.getGroupId());
@@ -308,6 +316,23 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
   private void addOwnAccessList(Node node) throws RepositoryException {
     if (node.canAddMixin(NodetypeConstant.EXO_PRIVILEGEABLE)) {
       node.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+    }
+  }
+
+  /**
+   * A document in the trash is given no access: it keeps the permissions it was
+   * deleted with, which its restore relies on. Adding the
+   * {@code exo:privilegeable} mixin would copy the trash folder's permissions
+   * onto it. Only the all-users access that the content no longer gives is
+   * withdrawn, from a document that has permissions of its own and where the
+   * user can change its permissions.
+   */
+  private void withdrawAllUsersAccess(Session userSession, Node attachmentNode, String audience) throws RepositoryException {
+    if (StringUtils.isNotEmpty(audience) && !ALL_AUDIENCE.equals(audience)
+        && attachmentNode.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)
+        && canChangePermissions(userSession, attachmentNode)) {
+      ((ExtendedNode) attachmentNode).removePermission(ANY, PermissionType.READ);
+      attachmentNode.save();
     }
   }
 }
