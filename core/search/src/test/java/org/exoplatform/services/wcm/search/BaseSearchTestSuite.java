@@ -39,7 +39,8 @@ import org.exoplatform.services.wcm.search.upgrade.TranscribedFilesReindexUpgrad
 @Suite.SuiteClasses({
         TestFileSearchServiceConnector.class,
         FileindexingConnectorMappingTest.class,
-        TranscribedFilesReindexUpgradePluginTest.class
+        TranscribedFilesReindexUpgradePluginTest.class,
+        TestFileSearchRestService.class
 })
 @ConfigTestCase(BaseSearchTest.class)
 public class BaseSearchTestSuite extends BaseExoContainerTestSuite {
