@@ -58,7 +58,13 @@ public class ElasticSearchServiceConnector extends SearchServiceConnector {
   /**
    * The shape a contributed document id must have to be written into a
    * search request: a node identifier fits it.
+   *
+   * @deprecated since 8.0, for removal: use
+   *             {@link io.meeds.social.search.service.SearchMatchService#CONTRIBUTED_ID_PATTERN}
+   *             instead, which every contributed id passes before it reaches a
+   *             search request.
    */
+  @Deprecated(since = "8.0", forRemoval = true)
   public static final String CONTRIBUTED_ID_PATTERN = "[A-Za-z0-9-]{1,64}";
 
   private static final Log LOG = ExoLogger.getLogger(ElasticSearchServiceConnector.class);

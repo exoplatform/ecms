@@ -23,6 +23,7 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -37,7 +38,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.stream.IntStream;
 
 import org.junit.After;
 import org.junit.Before;
@@ -55,7 +55,12 @@ import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.search.model.FileSearchMatchRequest;
 import org.exoplatform.services.wcm.search.model.FileSearchMatches;
-import org.exoplatform.services.wcm.search.model.SearchFieldMatches;
+
+import io.meeds.social.search.model.SearchFieldMatches;
+import io.meeds.social.search.model.SearchMatchRequest;
+import io.meeds.social.search.model.SearchMatches;
+import io.meeds.social.search.plugin.SearchMatchPlugin;
+import io.meeds.social.search.service.SearchMatchService;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -170,36 +175,46 @@ public class FileSearchContributionsTest {
   }
 
   /**
-   * Answers are merged in the contributors' order: an id once, its first
-   * line kept, an id outside the shape dropped, a failing contributor
-   * skipped, at most {@value FileSearchServiceConnector#MAX_CONTRIBUTED_FILES}
-   * ids in all. Mutants: the catch removed, the cap removed, the shape check
-   * removed, the first line replaced.
+   * The deprecated contributors are wrapped and handed to social's
+   * search-match service, which merges them after the new ones for the
+   * {@code document} content type; the adapter asks the deprecated contributor
+   * with the same request and converts its lines, a null answer being empty.
+   * The merge itself (order, cap, first line, shape check, a failing
+   * contributor) is social's, pinned by its SearchMatchServiceTest. Mutants:
+   * the legacy contributors not passed, a line not converted.
    */
   @Test
-  public void testContributionsMerged() {
-    SearchFieldMatches first = new SearchFieldMatches("a", "a", List.of(), 0, "");
-    SearchFieldMatches second = new SearchFieldMatches("b", "b", List.of(), 0, "");
-    FileSearchMatchPlugin failing = mock(FileSearchMatchPlugin.class);
-    when(failing.search(any())).thenThrow(new IllegalStateException("index down"));
-    FileSearchMatchPlugin one = mock(FileSearchMatchPlugin.class);
-    when(one.search(any())).thenReturn(new FileSearchMatches(Arrays.asList("a1", "bad id", null, "b2"), Map.of("a1", first)));
-    FileSearchMatchPlugin two = mock(FileSearchMatchPlugin.class);
-    when(two.search(any())).thenReturn(new FileSearchMatches(List.of("b2", "a1", "c3"), Map.of("a1", second, "c3", second)));
+  @SuppressWarnings({ "deprecation", "removal" })
+  public void testDeprecatedContributorsReachSocialThroughTheAdapter() {
+    org.exoplatform.services.wcm.search.model.SearchFieldMatches oldLine =
+                                                                         new org.exoplatform.services.wcm.search.model.SearchFieldMatches("icon",
+                                                                                                                                         "tip",
+                                                                                                                                         List.of(new org.exoplatform.services.wcm.search.model.SearchFieldMatch("Code",
+                                                                                                                                                                                                                 "<mark>N</mark>")),
+                                                                                                                                         1,
+                                                                                                                                         "+1");
+    FileSearchMatchPlugin legacy = mock(FileSearchMatchPlugin.class);
+    when(legacy.search(any())).thenReturn(new FileSearchMatches(Arrays.asList("a1", null, "b2"), Map.of("a1", oldLine)));
+    FileSearchMatchPluginAdapter adapter = new FileSearchMatchPluginAdapter(legacy);
+    Identity viewer = new Identity("user1");
 
-    FileSearchMatches merged = connector.collectContributions(List.of(failing, one, two), request());
+    SearchMatches answer = adapter.search(new SearchMatchRequest(viewer, "N", List.of(3L), 10, Locale.FRENCH));
 
-    assertEquals(List.of("a1", "b2", "c3"), merged.fileIds());
-    assertSame(first, merged.matches().get("a1"));
-    assertSame(second, merged.matches().get("c3"));
-
-    FileSearchMatchPlugin many = mock(FileSearchMatchPlugin.class);
-    when(many.search(any())).thenReturn(new FileSearchMatches(IntStream.range(0, FileSearchServiceConnector.MAX_CONTRIBUTED_FILES + 5)
-                                                                       .mapToObj(i -> "id" + i)
-                                                                       .toList(),
-                                                              Map.of()));
-    assertEquals(FileSearchServiceConnector.MAX_CONTRIBUTED_FILES,
-                 connector.collectContributions(List.of(many), request()).fileIds().size());
+    assertEquals("document", adapter.getContentType());
+    ArgumentCaptor<FileSearchMatchRequest> asked = ArgumentCaptor.forClass(FileSearchMatchRequest.class);
+    verify(legacy).search(asked.capture());
+    assertEquals(new FileSearchMatchRequest(viewer, "N", List.of(3L), 10, Locale.FRENCH), asked.getValue());
+    assertEquals(List.of("a1", "b2"), answer.ids());
+    SearchFieldMatches line = answer.matches().get("a1");
+    assertEquals("icon", line.getIcon());
+    assertEquals("tip", line.getTooltip());
+    assertEquals("Code", line.getItems().get(0).getLabel());
+    assertEquals("<mark>N</mark>", line.getItems().get(0).getValueHtml());
+    assertEquals(1, line.getMore());
+    assertEquals("+1", line.getMoreLabel());
+    assertNull(answer.matches().get("b2"));
+    when(legacy.search(any())).thenReturn(null);
+    assertSame(SearchMatches.EMPTY, adapter.search(new SearchMatchRequest(viewer, "N", List.of(), 10, Locale.ENGLISH)));
   }
 
   /**
@@ -243,28 +258,37 @@ public class FileSearchContributionsTest {
   }
 
   /**
-   * The contributors are asked only for a search with a keyword that asks
-   * for field matches, with the keyword as typed, the user's spaces and
-   * English when the language is unknown. Mutants: the fieldMatches flag
-   * ignored, the blank-keyword guard removed, the keyword changed.
+   * Social's search-match service is asked only for a search with a keyword
+   * that asks for field matches, once, for the {@code document} content type,
+   * with the keyword as typed, the spaces, the limit, English when the
+   * language is unknown, and the deprecated contributors as legacy ones; with
+   * no such service in the container, nothing is asked. Mutants: the
+   * fieldMatches flag ignored, the blank-keyword guard removed, the keyword
+   * changed, the legacy contributors not passed.
    */
   @Test
   public void testContributorsAskedOnlyForAKeywordWithFieldMatches() {
-    FileSearchMatchPlugin plugin = mock(FileSearchMatchPlugin.class);
-    when(plugin.search(any())).thenReturn(FileSearchMatches.EMPTY);
+    SearchMatchService searchMatchService = mock(SearchMatchService.class);
+    SearchMatches merged = new SearchMatches(List.of("abc-1"), Map.of());
+    when(searchMatchService.collect(anyString(), any(), any())).thenReturn(merged);
     FileSearchServiceConnector searching = spy(connector);
-    doReturn(List.of(plugin)).when(searching).getSearchMatchPlugins();
+    doReturn(searchMatchService).when(searching).getSearchMatchService();
+    List<SearchMatchPlugin> legacy = List.of(mock(SearchMatchPlugin.class));
+    doReturn(legacy).when(searching).getLegacyContributors();
     Identity viewer = new Identity("user1");
 
-    assertSame(FileSearchMatches.EMPTY, searching.collectContributions(false, viewer, "Northwind", List.of(), 10, Locale.FRENCH));
-    assertSame(FileSearchMatches.EMPTY, searching.collectContributions(true, viewer, "  ", List.of(), 10, Locale.FRENCH));
-    assertSame(FileSearchMatches.EMPTY, searching.collectContributions(true, viewer, null, List.of(), 10, Locale.FRENCH));
-    verify(plugin, never()).search(any());
+    assertSame(SearchMatches.EMPTY, searching.collectContributions(false, viewer, "Northwind", List.of(), 10, Locale.FRENCH));
+    assertSame(SearchMatches.EMPTY, searching.collectContributions(true, viewer, "  ", List.of(), 10, Locale.FRENCH));
+    assertSame(SearchMatches.EMPTY, searching.collectContributions(true, viewer, null, List.of(), 10, Locale.FRENCH));
+    verify(searchMatchService, never()).collect(anyString(), any(), any());
 
-    searching.collectContributions(true, viewer, "north_wind.#1", null, 10, null);
-    ArgumentCaptor<FileSearchMatchRequest> asked = ArgumentCaptor.forClass(FileSearchMatchRequest.class);
-    verify(plugin).search(asked.capture());
-    assertEquals(new FileSearchMatchRequest(viewer, "north_wind.#1", List.of(), 10, Locale.ENGLISH), asked.getValue());
+    assertSame(merged, searching.collectContributions(true, viewer, "north_wind.#1", List.of(3L), 10, null));
+    ArgumentCaptor<SearchMatchRequest> asked = ArgumentCaptor.forClass(SearchMatchRequest.class);
+    verify(searchMatchService).collect(eq("document"), asked.capture(), eq(legacy));
+    assertEquals(new SearchMatchRequest(viewer, "north_wind.#1", List.of(3L), 10, Locale.ENGLISH), asked.getValue());
+
+    doReturn(null).when(searching).getSearchMatchService();
+    assertSame(SearchMatches.EMPTY, searching.collectContributions(true, viewer, "Northwind", List.of(), 10, Locale.FRENCH));
   }
 
   /**
@@ -279,7 +303,7 @@ public class FileSearchContributionsTest {
     EcmsSearchResult other = result("def-2");
     List<SearchResult> results = List.of(found, other);
 
-    FileSearchServiceConnector.attachFieldMatches(results, new FileSearchMatches(List.of("abc-1"), Map.of("abc-1", line)));
+    FileSearchServiceConnector.attachFieldMatches(results, new SearchMatches(List.of("abc-1"), Map.of("abc-1", line)));
 
     assertSame(line, found.getFieldMatches());
     assertNull(other.getFieldMatches());
@@ -334,13 +358,6 @@ public class FileSearchContributionsTest {
    */
   private static EcmsSearchResult result(String id) {
     return new EcmsSearchResult("/url", "title", 0, 0, "file", "/path", null, id, null, null, null, null, null);
-  }
-
-  /**
-   * @return a request for the merge tests
-   */
-  private static FileSearchMatchRequest request() {
-    return new FileSearchMatchRequest(new Identity("user1"), "x", List.of(), 10, Locale.ENGLISH);
   }
 
 }

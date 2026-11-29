@@ -27,11 +27,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import javax.jcr.Node;
@@ -63,13 +63,16 @@ import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.core.NodeLocation;
 import org.exoplatform.services.wcm.search.base.EcmsSearchResult;
-import org.exoplatform.services.wcm.search.model.FileSearchMatchRequest;
-import org.exoplatform.services.wcm.search.model.FileSearchMatches;
-import org.exoplatform.services.wcm.search.model.SearchFieldMatches;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 import org.exoplatform.social.metadata.MetadataService;
 import org.exoplatform.social.metadata.model.MetadataItem;
 import org.exoplatform.social.metadata.model.MetadataObject;
+
+import io.meeds.social.search.model.SearchFieldMatches;
+import io.meeds.social.search.model.SearchMatchRequest;
+import io.meeds.social.search.model.SearchMatches;
+import io.meeds.social.search.plugin.SearchMatchPlugin;
+import io.meeds.social.search.service.SearchMatchService;
 
 /**
  * Search connector for files
@@ -91,8 +94,12 @@ public class FileSearchServiceConnector extends ElasticSearchServiceConnector {
   /**
    * The most files all contributors together add to one keyword search: the
    * ids are written into the search request.
+   *
+   * @deprecated since 8.0, for removal: the merge is social's, use
+   *             {@link SearchMatchService#MAX_CONTRIBUTED} instead.
    */
-  public static final int     MAX_CONTRIBUTED_FILES      = 1000;
+  @Deprecated(since = "8.0", forRemoval = true)
+  public static final int     MAX_CONTRIBUTED_FILES      = SearchMatchService.MAX_CONTRIBUTED;
 
   private static final String CHARSET_UTF_8 = "UTF-8";
   private static final String DECODE_REGEX = "%(?![0-9a-fA-F]{2})";
@@ -125,25 +132,15 @@ public class FileSearchServiceConnector extends ElasticSearchServiceConnector {
   }
 
   /**
-   * Asks every file search contributor once for the files matching a
-   * keyword, and merges their answers in the contributors' order: each id
-   * once, only ids a search request may carry
-   * ({@value ElasticSearchServiceConnector#CONTRIBUTED_ID_PATTERN}), at most
-   * {@value #MAX_CONTRIBUTED_FILES} in all, its first contributor's match line
-   * kept. A contributor that throws is logged and skipped.
-   *
-   * @param request what the contributors are asked
-   * @return the merged answer, empty when no contributor found anything
-   */
-  public FileSearchMatches collectContributions(FileSearchMatchRequest request) {
-    return collectContributions(getSearchMatchPlugins(), request);
-  }
-
-  /**
    * Asks the file search contributors for a keyword search when unified
    * search asks for field matches: never for a search without a keyword (a
    * favorites-only or tags-only one), and never when field matches are not
-   * asked. The contributors get the keyword as typed.
+   * asked. The contributors get the keyword as typed. They are merged by
+   * social's search-match service for the
+   * {@value FileSearchMatchPluginAdapter#DOCUMENT_CONTENT_TYPE} content type,
+   * the deprecated {@link FileSearchMatchPlugin}s after the new ones; it keeps
+   * only the ids a search request may carry
+   * ({@link SearchMatchService#CONTRIBUTED_ID_PATTERN}).
    *
    * @param fieldMatches whether the search asks for field matches
    * @param viewer the user searching
@@ -153,20 +150,26 @@ public class FileSearchServiceConnector extends ElasticSearchServiceConnector {
    * @param locale the user's language, English when unknown
    * @return the merged answer, empty when the contributors are not asked
    */
-  public FileSearchMatches collectContributions(boolean fieldMatches,
-                                                Identity viewer,
-                                                String keyword,
-                                                List<Long> spaceIds,
-                                                int limit,
-                                                Locale locale) {
+  public SearchMatches collectContributions(boolean fieldMatches,
+                                            Identity viewer,
+                                            String keyword,
+                                            List<Long> spaceIds,
+                                            int limit,
+                                            Locale locale) {
     if (!fieldMatches || StringUtils.isBlank(keyword)) {
-      return FileSearchMatches.EMPTY;
+      return SearchMatches.EMPTY;
     }
-    return collectContributions(new FileSearchMatchRequest(viewer,
-                                                           keyword,
-                                                           spaceIds == null ? List.of() : List.copyOf(spaceIds),
-                                                           limit,
-                                                           locale == null ? Locale.ENGLISH : locale));
+    SearchMatchService searchMatchService = getSearchMatchService();
+    if (searchMatchService == null) {
+      return SearchMatches.EMPTY;
+    }
+    return searchMatchService.collect(FileSearchMatchPluginAdapter.DOCUMENT_CONTENT_TYPE,
+                                      new SearchMatchRequest(viewer,
+                                                             keyword,
+                                                             spaceIds == null ? List.of() : List.copyOf(spaceIds),
+                                                             limit,
+                                                             locale == null ? Locale.ENGLISH : locale),
+                                      getLegacyContributors());
   }
 
   /**
@@ -176,7 +179,7 @@ public class FileSearchServiceConnector extends ElasticSearchServiceConnector {
    * @param results the search results
    * @param contributions the contributors' merged answer
    */
-  public static void attachFieldMatches(Collection<SearchResult> results, FileSearchMatches contributions) {
+  public static void attachFieldMatches(Collection<SearchResult> results, SearchMatches contributions) {
     Map<String, SearchFieldMatches> matches = contributions == null ? null : contributions.matches();
     if (results == null || matches == null || matches.isEmpty()) {
       return;
@@ -189,54 +192,33 @@ public class FileSearchServiceConnector extends ElasticSearchServiceConnector {
   }
 
   /**
-   * Merges the answers of the given contributors, as
-   * {@link #collectContributions(FileSearchMatchRequest)} does.
+   * Social's search-match service, which merges the file search contributors,
+   * looked up in the current container at each search.
    *
-   * @param plugins the contributors
-   * @param request what they are asked
-   * @return the merged answer
+   * @return the service, or null when the container holds none
    */
-  FileSearchMatches collectContributions(List<FileSearchMatchPlugin> plugins, FileSearchMatchRequest request) {
-    if (plugins == null || plugins.isEmpty()) {
-      return FileSearchMatches.EMPTY;
-    }
-    LinkedHashSet<String> fileIds = new LinkedHashSet<>();
-    Map<String, SearchFieldMatches> matches = new HashMap<>();
-    for (FileSearchMatchPlugin plugin : plugins) {
-      FileSearchMatches answer;
-      try {
-        answer = plugin.search(request);
-      } catch (RuntimeException e) {
-        LOG.warn("File search contributor {} failed, the search goes on without it: {}",
-                 plugin.getClass().getName(),
-                 e.getMessage());
-        continue;
-      }
-      if (answer == null || answer.fileIds() == null) {
-        continue;
-      }
-      for (String fileId : answer.fileIds()) {
-        if (fileId != null && fileId.matches(CONTRIBUTED_ID_PATTERN) && fileIds.size() < MAX_CONTRIBUTED_FILES
-            && fileIds.add(fileId) && answer.matches() != null && answer.matches().get(fileId) != null) {
-          matches.putIfAbsent(fileId, answer.matches().get(fileId));
-        }
-      }
-    }
-    return new FileSearchMatches(List.copyOf(fileIds), matches);
+  SearchMatchService getSearchMatchService() {
+    ExoContainer container = ExoContainerContext.getCurrentContainer();
+    return container == null ? null : container.getComponentInstanceOfType(SearchMatchService.class);
   }
 
   /**
-   * The file search contributors, looked up by type at each search: an
-   * add-on's Spring {@code @Service} is registered in the portal container by
-   * the Kernel-Spring bridge, whatever its add-on's boot order.
+   * The deprecated file search contributors, looked up by type at each search
+   * and each wrapped as a social {@link SearchMatchPlugin}, so that the
+   * search-match service merges them after the new contributors while the
+   * deprecation window lasts.
    *
-   * @return the contributors, empty when none
+   * @return the wrapped contributors, empty when none
    */
-  List<FileSearchMatchPlugin> getSearchMatchPlugins() {
+  @SuppressWarnings({ "deprecation", "removal" })
+  List<SearchMatchPlugin> getLegacyContributors() {
     ExoContainer container = ExoContainerContext.getCurrentContainer();
     List<FileSearchMatchPlugin> plugins = container == null ? null
                                                             : container.getComponentInstancesOfType(FileSearchMatchPlugin.class);
-    return plugins == null ? List.of() : plugins;
+    if (plugins == null || plugins.isEmpty()) {
+      return List.of();
+    }
+    return plugins.stream().filter(Objects::nonNull).<SearchMatchPlugin> map(FileSearchMatchPluginAdapter::new).toList();
   }
 
   /**
