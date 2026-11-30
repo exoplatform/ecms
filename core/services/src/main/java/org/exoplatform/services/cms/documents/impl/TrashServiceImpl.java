@@ -24,6 +24,7 @@ import javax.jcr.Node;
 import javax.jcr.NodeIterator;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+import javax.jcr.Value;
 import javax.jcr.nodetype.NoSuchNodeTypeException;
 import javax.jcr.query.Query;
 import javax.jcr.query.QueryManager;
@@ -37,6 +38,7 @@ import org.gatein.pc.api.info.PreferencesInfo;
 import org.exoplatform.container.ExoContainer;
 import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.xml.InitParams;
+import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.services.cache.CacheService;
 import org.exoplatform.services.cache.ExoCache;
 import org.exoplatform.services.cms.documents.TrashService;
@@ -45,6 +47,8 @@ import org.exoplatform.services.cms.jcrext.activity.ActivityCommonService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
+import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.impl.core.ItemImpl;
@@ -55,6 +59,7 @@ import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
+import org.exoplatform.wcm.ext.component.document.service.IShareDocumentService;
 
 /**
  * Created by The eXo Platform SARL Author : Dang Van Minh
@@ -319,6 +324,156 @@ public class TrashServiceImpl implements TrashService {
     iter = queryResult.getNodes();
     if(iter.hasNext()) return iter.nextNode();
     else return null;
+  }
+
+  @Override
+  public void keepReadAccess(Node node, String identity) throws RepositoryException {
+    keep(node, RESTORE_READERS, identity);
+  }
+
+  @Override
+  public void dropReadAccess(Node node, String identity) throws RepositoryException {
+    if (!node.isNodeType(EXO_RESTORE_ACCESS)) {
+      return;
+    }
+    checkOut(node);
+    List<String> readers = readValues(node, RESTORE_READERS);
+    if (readers.remove(identity)) {
+      writeValues(node, RESTORE_READERS, readers);
+    }
+    if (readers.isEmpty() && readValues(node, RESTORE_SPACES).isEmpty()) {
+      node.removeMixin(EXO_RESTORE_ACCESS);
+    }
+  }
+
+  @Override
+  public void keepSpaceShare(Node node, String spaceGroupId) throws RepositoryException {
+    keep(node, RESTORE_SPACES, spaceGroupId);
+  }
+
+  @Override
+  public void giveKeptAccess(String workspace, String nodeId) {
+    SessionProvider sessionProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = sessionProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      for (String identifier : findNodesKeepingAccess(session, ((ExtendedSession) session).getNodeByIdentifier(nodeId))) {
+        try {
+          // Read again at its turn: a node a trash took back since keeps what
+          // it kept, for its next restore.
+          Node node = ((ExtendedSession) session).getNodeByIdentifier(identifier);
+          if (!isInTrash(node)) {
+            giveKeptAccess(node);
+          }
+        } catch (Exception e) {
+          LOG.warn("The access node {} was given while in the trash could not be given back to it", identifier, e);
+          session.refresh(false);
+        }
+      }
+    } catch (RepositoryException e) {
+      LOG.warn("The access the restored document {} was given while in the trash could not be read", nodeId, e);
+    } finally {
+      sessionProvider.close();
+    }
+  }
+
+  private void keep(Node node, String property, String value) throws RepositoryException {
+    checkOut(node);
+    if (!node.isNodeType(EXO_RESTORE_ACCESS)) {
+      node.addMixin(EXO_RESTORE_ACCESS);
+    }
+    List<String> values = readValues(node, property);
+    if (!values.contains(value)) {
+      values.add(value);
+      writeValues(node, property, values);
+    }
+  }
+
+  /** The identifiers of the restored node, then of each node it holds, that keep access for their restore. */
+  private List<String> findNodesKeepingAccess(Session session, Node restored) throws RepositoryException {
+    List<String> nodes = new ArrayList<>();
+    if (restored.isNodeType(EXO_RESTORE_ACCESS)) {
+      nodes.add(((ExtendedNode) restored).getIdentifier());
+    }
+    String path = restored.getPath();
+    // The path is spliced as it is but for a quote: the engine reads its
+    // names as they are, a '%' or a '_' included, and what it finds is still
+    // kept only when the restored node holds it.
+    String statement = "SELECT * FROM " + EXO_RESTORE_ACCESS + " WHERE jcr:path LIKE '" + path.replace("'", "''") + "/%'";
+    Query query = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL);
+    for (NodeIterator iterator = query.execute().getNodes(); iterator.hasNext();) {
+      Node node = iterator.nextNode();
+      if (node.getPath().startsWith(path + "/")) {
+        nodes.add(((ExtendedNode) node).getIdentifier());
+      }
+    }
+    return nodes;
+  }
+
+  /**
+   * Gives a node the read access and the space shares it kept, as the
+   * writers that skipped them give them to a document out of the trash. An
+   * identity that already reads it keeps the permissions it has, and another
+   * gets the read added to the ones it has. What it kept is forgotten last,
+   * once all is given.
+   */
+  private void giveKeptAccess(Node node) throws Exception {
+    checkOut(node);
+    for (String reader : readValues(node, RESTORE_READERS)) {
+      List<String> permissions = new ArrayList<>(((ExtendedNode) node).getACL().getPermissions(reader));
+      if (!permissions.contains(PermissionType.READ)) {
+        if (node.canAddMixin(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+          node.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
+        }
+        // The permissions of an identity are set all at once.
+        permissions.add(PermissionType.READ);
+        ((ExtendedNode) node).setPermission(reader, permissions.toArray(new String[0]));
+      }
+    }
+    for (String space : readValues(node, RESTORE_SPACES)) {
+      // As the writer, which shares a document with a space that cannot read
+      // it: one that reads it through the entry of the whole space, or the
+      // all-users access, is not shared.
+      if (!PermissionUtil.hasPermissions(node, "*:" + space, new String[] { PermissionType.READ })) {
+        getShareDocumentService().publishDocumentToSpace(space, node, "", PermissionType.READ, false);
+      }
+    }
+    node.removeMixin(EXO_RESTORE_ACCESS);
+    node.getSession().save();
+  }
+
+  /**
+   * A checked-in node takes no mixin and no change of it: it is checked out
+   * first, at once, as the restore of the Recycle Bin checks out what it
+   * restores.
+   */
+  private static void checkOut(Node node) throws RepositoryException {
+    if (!node.isCheckedOut() && node.isNodeType(NodetypeConstant.MIX_VERSIONABLE)) {
+      node.checkout();
+    }
+  }
+
+  private IShareDocumentService getShareDocumentService() {
+    return ExoContainerContext.getService(IShareDocumentService.class);
+  }
+
+  private static List<String> readValues(Node node, String property) throws RepositoryException {
+    List<String> values = new ArrayList<>();
+    if (node.hasProperty(property)) {
+      for (Value value : node.getProperty(property).getValues()) {
+        values.add(value.getString());
+      }
+    }
+    return values;
+  }
+
+  private static void writeValues(Node node, String property, List<String> values) throws RepositoryException {
+    if (values.isEmpty()) {
+      if (node.hasProperty(property)) {
+        node.getProperty(property).remove();
+      }
+    } else {
+      node.setProperty(property, values.toArray(new String[0]));
+    }
   }
 
 

@@ -40,6 +40,8 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlList;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
@@ -95,6 +97,12 @@ public class ActivityListenerTest {
   @Mock
   private IdentityManager        identityManager;
 
+  @Mock
+  private TrashService           trashService;
+
+  @Mock
+  private LinkManager            linkManager;
+
   private ActivityListener       activityListener;
 
   private ExtendedNode           readableNode;
@@ -139,7 +147,9 @@ public class ActivityListenerTest {
                                             repositoryService,
                                             shareDocumentService,
                                             organizationService,
-                                            identityManager);
+                                            identityManager,
+                                            trashService,
+                                            linkManager);
   }
 
   @After

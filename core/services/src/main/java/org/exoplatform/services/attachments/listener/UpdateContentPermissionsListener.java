@@ -184,7 +184,7 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
         for (String attachmentId : identifiers) {
           Node attachmentNode = getNodeReadByUser(session, userSession, attachmentId);
           if (attachmentNode != null && trashService.isInTrash(attachmentNode)) {
-            withdrawAllUsersAccess(userSession, attachmentNode, audience);
+            keepAccessForRestore(userSession, attachmentNode, audience, spaces);
           } else if (attachmentNode != null && !attachmentNode.getPath().startsWith(QUARANTINE)) {
             if (spaces != null) {
               for (Space space : spaces) {
@@ -320,19 +320,35 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
   }
 
   /**
-   * A document in the trash is given no access: it keeps the permissions it was
-   * deleted with, which its restore relies on. Adding the
-   * {@code exo:privilegeable} mixin would copy the trash folder's permissions
-   * onto it. Only the all-users access that the content no longer gives is
-   * withdrawn, from a document that has permissions of its own, and only where
-   * the user can change its permissions.
+   * A document in the trash is given no access while it is there: it keeps the
+   * permissions it was deleted with, which its restore relies on. Adding the
+   * {@code exo:privilegeable} mixin would copy
+   * the trash folder's permissions onto it. The access the content gives is
+   * kept for its restore instead ({@link TrashService#keepReadAccess}). The
+   * all-users access the content no longer gives is withdrawn, from what is
+   * kept and from a document that has permissions of its own. As for a document
+   * out of the trash, the all-users access is kept or withdrawn only where the
+   * user can change its permissions.
    */
-  private void withdrawAllUsersAccess(Session userSession, Node attachmentNode, String audience) throws RepositoryException {
-    if (StringUtils.isNotEmpty(audience) && !ALL_AUDIENCE.equals(audience)
-        && attachmentNode.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)
-        && canChangePermissions(userSession, attachmentNode)) {
-      ((ExtendedNode) attachmentNode).removePermission(ANY, PermissionType.READ);
-      attachmentNode.save();
+  private void keepAccessForRestore(Session userSession,
+                                    Node attachmentNode,
+                                    String audience,
+                                    List<Space> spaces) throws RepositoryException {
+    if (spaces != null) {
+      for (Space space : spaces) {
+        trashService.keepReadAccess(attachmentNode, "*:" + space.getGroupId());
+      }
     }
+    if (ALL_AUDIENCE.equals(audience)) {
+      if (canChangePermissions(userSession, attachmentNode)) {
+        trashService.keepReadAccess(attachmentNode, ANY);
+      }
+    } else if (StringUtils.isNotEmpty(audience) && canChangePermissions(userSession, attachmentNode)) {
+      trashService.dropReadAccess(attachmentNode, ANY);
+      if (attachmentNode.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+        ((ExtendedNode) attachmentNode).removePermission(ANY, PermissionType.READ);
+      }
+    }
+    attachmentNode.save();
   }
 }

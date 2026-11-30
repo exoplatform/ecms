@@ -1,20 +1,37 @@
 package org.exoplatform.services.ecm.dms.documents;
 
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+
+import java.io.ByteArrayInputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.List;
+import java.util.Map;
 
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+import javax.jcr.Value;
 
 import org.exoplatform.container.configuration.ConfigurationManager;
 import org.exoplatform.container.xml.ComponentPlugin;
 import org.exoplatform.container.xml.ExternalComponentPlugins;
 import org.exoplatform.container.xml.PropertiesParam;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.relations.RelationsService;
+import org.exoplatform.services.jcr.access.PermissionType;
+import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.scheduler.JobSchedulerService;
 import org.exoplatform.services.wcm.BaseWCMTestCase;
+import org.exoplatform.wcm.ext.component.document.service.IShareDocumentService;
 
 public class TestTrashService extends BaseWCMTestCase {
 
@@ -485,6 +502,493 @@ public class TestTrashService extends BaseWCMTestCase {
     assertTrue(plugins.stream().noneMatch(plugin -> TRASH_CLEANER.equals(plugin.getName()) || isTrashCleanerJob(plugin)));
   }
 
+  /**
+   * A versioned document moved to the trash takes the mixin that keeps the
+   * access it is to be given once restored, once for each identity or space.
+   */
+  public void testAVersionedDocumentOfTheTrashKeepsTheAccessForItsRestore() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    session.move(document.getPath(), trashNode.getPath() + "/document");
+    session.save();
+    Node trashed = trashNode.getNode("document");
+
+    trashService.keepReadAccess(trashed, "*:/spaces/readers");
+    trashService.keepReadAccess(trashed, "mary");
+    trashService.keepReadAccess(trashed, "mary");
+    trashService.keepSpaceShare(trashed, "/spaces/shared");
+    session.save();
+
+    assertTrue(trashed.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    assertEquals(List.of("*:/spaces/readers", "mary"), readValues(trashed, TrashService.RESTORE_READERS));
+    assertEquals(List.of("/spaces/shared"), readValues(trashed, TrashService.RESTORE_SPACES));
+    assertFalse(reads(trashed, "mary"));
+
+    trashNode.remove();
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * The read access dropped last forgets the mixin; one dropped among others
+   * leaves the rest kept.
+   */
+  public void testDroppingTheLastKeptAccessForgetsIt() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Node trashed = addVersionedFile(trashNode, "document");
+    trashService.keepReadAccess(trashed, "mary");
+    trashService.keepReadAccess(trashed, "any");
+    session.save();
+
+    trashService.dropReadAccess(trashed, "any");
+    session.save();
+    assertEquals(List.of("mary"), readValues(trashed, TrashService.RESTORE_READERS));
+
+    trashService.dropReadAccess(trashed, "mary");
+    session.save();
+    assertFalse(trashed.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+
+    trashService.keepSpaceShare(trashed, "/spaces/shared");
+    trashService.keepReadAccess(trashed, "mary");
+    trashService.dropReadAccess(trashed, "mary");
+    session.save();
+    assertTrue("a space still to share keeps the mixin", trashed.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+
+    trashNode.remove();
+    session.save();
+  }
+
+  /**
+   * A restored folder, and the document it holds, are given the read access
+   * and the space shares they kept, then forget them; a node outside the
+   * folder, whose path the statement's matches once the escape character of
+   * the folder's name is read as a wildcard, keeps its own.
+   */
+  public void testARestoredFolderAndWhatItHoldsAreGivenTheAccessTheyKept() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Node testNode = addClosedFolder("TestNode");
+    // A folder that is not referenceable is found by its identifier
+    Node folder = testNode.addNode("fol%er", "nt:folder");
+    Node document = addVersionedFile(folder, "document");
+    Node outside = addVersionedFile(testNode.addNode("folder", "nt:folder"), "outside");
+    session.save();
+    trashService.keepReadAccess(outside, "mary");
+    session.move(folder.getPath(), trashNode.getPath() + "/fol%er");
+    session.save();
+    Node trashedFolder = trashNode.getNode("fol%er");
+    trashService.keepReadAccess(trashedFolder, "*:/spaces/readers");
+    trashService.keepSpaceShare(trashedFolder, "/spaces/shared");
+    trashService.keepReadAccess(trashedFolder.getNode("document"), "mary");
+    session.save();
+    session.move(trashedFolder.getPath(), testNode.getPath() + "/fol%er");
+    session.save();
+    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
+    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
+    try {
+      trashService.giveKeptAccess(COLLABORATION_WS, ((ExtendedNode) folder).getIdentifier());
+    } finally {
+      container.unregisterComponent(IShareDocumentService.class);
+    }
+    String folderPath = testNode.getPath() + "/fol%er";
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedFolder = (Node) saved.getItem(folderPath);
+      Node savedDocument = savedFolder.getNode("document");
+      Node savedOutside = (Node) saved.getItem(outside.getPath());
+      assertTrue(reads(savedFolder, "*:/spaces/readers"));
+      assertTrue(reads(savedDocument, "mary"));
+      assertFalse(reads(savedFolder, "mary"));
+      assertFalse(savedFolder.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+      assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+      assertFalse(reads(savedOutside, "mary"));
+      assertTrue(savedOutside.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+    verify(shareDocumentService).publishDocumentToSpace(eq("/spaces/shared"),
+                                                        argThat(node -> hasPath(node, folderPath)),
+                                                        eq(""),
+                                                        eq(PermissionType.READ),
+                                                        eq(false));
+
+    trashNode.remove();
+    testNode.remove();
+    session.save();
+  }
+
+  /** The all-users read access a document kept in the trash is given back at its restore. */
+  public void testTheAllUsersReadAccessKeptInTheTrashIsGivenBackAtTheRestore() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    trashService.keepReadAccess(document, "any");
+    session.save();
+    assertFalse(reads(document, "any"));
+
+    trashService.giveKeptAccess(COLLABORATION_WS, document.getUUID());
+
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedDocument = (Node) saved.getItem(document.getPath());
+      assertTrue(reads(savedDocument, "any"));
+      assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * A checked-in document of the trash keeps, drops and is given back its
+   * access: it is checked out first, its all-users read access withdrawn in
+   * the same save.
+   */
+  public void testACheckedInDocumentKeepsDropsAndIsGivenBackItsAccess() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermission("any", new String[] { PermissionType.READ });
+    session.save();
+    document.checkin();
+
+    trashService.keepReadAccess(document, "any");
+    ((ExtendedNode) document).removePermission("any", PermissionType.READ);
+    trashService.keepReadAccess(document, "mary");
+    session.save();
+    assertTrue(document.isCheckedOut());
+    assertFalse(reads(document, "any"));
+    assertEquals(List.of("any", "mary"), readValues(document, TrashService.RESTORE_READERS));
+
+    document.checkin();
+    trashService.dropReadAccess(document, "mary");
+    session.save();
+    assertEquals(List.of("any"), readValues(document, TrashService.RESTORE_READERS));
+
+    document.checkin();
+    trashService.giveKeptAccess(COLLABORATION_WS, document.getUUID());
+
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedDocument = (Node) saved.getItem(document.getPath());
+      assertTrue(reads(savedDocument, "any"));
+      assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+
+    session.refresh(false);
+    testNode.remove();
+    session.save();
+  }
+
+  /** A space that already reads a restored document is not shared with it again. */
+  public void testASpaceThatAlreadyReadsTheRestoredDocumentIsNotSharedWithItAgain() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermission("*:/spaces/shared", new String[] { PermissionType.READ });
+    // Its managers read it, not all its members: it is shared.
+    ((ExtendedNode) document).setPermission("manager:/spaces/other", new String[] { PermissionType.READ });
+    trashService.keepSpaceShare(document, "/spaces/shared");
+    trashService.keepSpaceShare(document, "/spaces/other");
+    session.save();
+    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
+    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
+    try {
+      trashService.giveKeptAccess(COLLABORATION_WS, document.getUUID());
+    } finally {
+      container.unregisterComponent(IShareDocumentService.class);
+    }
+    verify(shareDocumentService, never()).publishDocumentToSpace(eq("/spaces/shared"),
+                                                                 argThat(node -> true),
+                                                                 eq(""),
+                                                                 eq(PermissionType.READ),
+                                                                 eq(false));
+    verify(shareDocumentService).publishDocumentToSpace(eq("/spaces/other"),
+                                                        argThat(node -> true),
+                                                        eq(""),
+                                                        eq(PermissionType.READ),
+                                                        eq(false));
+
+    session.refresh(false);
+    testNode.remove();
+    session.save();
+  }
+
+  /** An identity a restored document already lets read keeps what more it was given. */
+  public void testAReaderOfTheRestoredDocumentKeepsItsPermissions() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermission("mary", new String[] { PermissionType.READ, PermissionType.SET_PROPERTY });
+    trashService.keepReadAccess(document, "mary");
+    session.save();
+
+    trashService.giveKeptAccess(COLLABORATION_WS, document.getUUID());
+
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedDocument = (Node) saved.getItem(document.getPath());
+      // Its permissions are not set again: they stay as they are, once each.
+      List<String> permissions = ((ExtendedNode) savedDocument).getACL().getPermissions("mary");
+      assertEquals(2, permissions.size());
+      assertTrue(permissions.containsAll(List.of(PermissionType.READ, PermissionType.SET_PROPERTY)));
+      assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * A shortcut keeps the all-users read access withdrawn from it in the
+   * trash, as the Documents Recycle Bin keeps it for a shortcut deleted with
+   * its document, and is given it back once restored.
+   */
+  public void testAShortcutKeepsAndIsGivenBackTheAllUsersReadAccess() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermission("any", new String[] { PermissionType.READ });
+    session.save();
+    Node shortcut = container.getComponentInstanceOfType(LinkManager.class).createLink(testNode, null, document, "shortcut");
+    assertTrue(shortcut.isNodeType("exo:symlink"));
+    assertTrue(reads(shortcut, "any"));
+
+    trashService.keepReadAccess(shortcut, "any");
+    ((ExtendedNode) shortcut).removePermission("any", PermissionType.READ);
+    session.save();
+    assertFalse(reads(shortcut, "any"));
+
+    trashService.giveKeptAccess(COLLABORATION_WS, ((ExtendedNode) shortcut).getIdentifier());
+
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedShortcut = (Node) saved.getItem(shortcut.getPath());
+      assertTrue(reads(savedShortcut, "any"));
+      assertFalse(savedShortcut.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+
+    testNode.remove();
+    session.save();
+  }
+
+  /** An identity given the read back keeps the other permissions it has on the restored document. */
+  public void testAnIdentityGivenTheReadBackKeepsItsOtherPermissions() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermission("mary", new String[] { PermissionType.SET_PROPERTY });
+    trashService.keepReadAccess(document, "mary");
+    session.save();
+
+    trashService.giveKeptAccess(COLLABORATION_WS, document.getUUID());
+
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedDocument = (Node) saved.getItem(document.getPath());
+      List<String> permissions = ((ExtendedNode) savedDocument).getACL().getPermissions("mary");
+      assertEquals(2, permissions.size());
+      assertTrue(permissions.containsAll(List.of(PermissionType.SET_PROPERTY, PermissionType.READ)));
+      assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * A node whose kept access cannot all be given keeps what it kept, and the
+   * nodes after it are still given theirs.
+   */
+  public void testANodeThatCannotBeGivenItsAccessKeepsItAndTheOthersAreGivenTheirs() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node folder = testNode.addNode("folder", "nt:folder");
+    folder.addMixin(MIX_REFERENCEABLE);
+    Node document = addVersionedFile(folder, "document");
+    trashService.keepSpaceShare(folder, "/spaces/shared");
+    trashService.keepReadAccess(document, "mary");
+    session.save();
+    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
+    doThrow(new IllegalStateException("share failure")).when(shareDocumentService)
+                                                       .publishDocumentToSpace(eq("/spaces/shared"),
+                                                                               argThat(node -> true),
+                                                                               eq(""),
+                                                                               eq(PermissionType.READ),
+                                                                               eq(false));
+    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
+    try {
+      trashService.giveKeptAccess(COLLABORATION_WS, folder.getUUID());
+    } finally {
+      container.unregisterComponent(IShareDocumentService.class);
+    }
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedFolder = (Node) saved.getItem(folder.getPath());
+      Node savedDocument = savedFolder.getNode("document");
+      assertEquals(List.of("/spaces/shared"), readValues(savedFolder, TrashService.RESTORE_SPACES));
+      assertTrue(reads(savedDocument, "mary"));
+      assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+
+    testNode.remove();
+    session.save();
+  }
+
+  /** A document all users read again once restored is shared with no space it kept. */
+  public void testADocumentAllUsersReadAgainIsSharedWithNoSpace() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    trashService.keepReadAccess(document, "any");
+    trashService.keepSpaceShare(document, "/spaces/shared");
+    session.save();
+    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
+    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
+    try {
+      trashService.giveKeptAccess(COLLABORATION_WS, document.getUUID());
+    } finally {
+      container.unregisterComponent(IShareDocumentService.class);
+    }
+    verify(shareDocumentService, never()).publishDocumentToSpace(eq("/spaces/shared"),
+                                                                 argThat(node -> true),
+                                                                 eq(""),
+                                                                 eq(PermissionType.READ),
+                                                                 eq(false));
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedDocument = (Node) saved.getItem(document.getPath());
+      assertTrue(reads(savedDocument, "any"));
+      assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+
+    session.refresh(false);
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * A node of the restored folder that is deleted for good before its turn
+   * is logged, and the other nodes are given their access all the same.
+   */
+  public void testANodeDeletedBeforeItsTurnLeavesTheOthersGivenTheirs() throws Exception {
+    // Whichever of the two the selection returns first
+    assertTheOtherIsGivenItsAccess("a-document", "b-document");
+    assertTheOtherIsGivenItsAccess("b-document", "a-document");
+  }
+
+  private void assertTheOtherIsGivenItsAccess(String deletedName, String keptName) throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node folder = testNode.addNode("folder", "nt:folder");
+    folder.addMixin(MIX_REFERENCEABLE);
+    Node deleted = addVersionedFile(folder, deletedName);
+    Node kept = addVersionedFile(folder, keptName);
+    trashService.keepSpaceShare(folder, "/spaces/shared");
+    trashService.keepReadAccess(deleted, "mary");
+    trashService.keepReadAccess(kept, "mary");
+    session.save();
+    String deletedPath = deleted.getPath();
+    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
+    // The folder is given its share first, while another user deletes a document of it for good
+    doAnswer(invocation -> {
+      Session other = repository.getSystemSession(COLLABORATION_WS);
+      try {
+        other.getItem(deletedPath).remove();
+        other.save();
+      } finally {
+        other.logout();
+      }
+      return "";
+    }).when(shareDocumentService).publishDocumentToSpace(eq("/spaces/shared"),
+                                                         argThat(node -> true),
+                                                         eq(""),
+                                                         eq(PermissionType.READ),
+                                                         eq(false));
+    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
+    try {
+      trashService.giveKeptAccess(COLLABORATION_WS, folder.getUUID());
+    } finally {
+      container.unregisterComponent(IShareDocumentService.class);
+    }
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      assertFalse(saved.itemExists(deletedPath));
+      assertFalse(((Node) saved.getItem(folder.getPath())).isNodeType(TrashService.EXO_RESTORE_ACCESS));
+      Node savedKept = (Node) saved.getItem(kept.getPath());
+      assertTrue(reads(savedKept, "mary"));
+      assertFalse(savedKept.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+
+    session.refresh(false);
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * A node of the restored folder that a trash takes back before its turn is
+   * given nothing there, and keeps what it kept for its next restore.
+   */
+  public void testANodeATrashTakesBackBeforeItsTurnKeepsWhatItKept() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Node testNode = addClosedFolder("TestNode");
+    Node folder = testNode.addNode("folder", "nt:folder");
+    folder.addMixin(MIX_REFERENCEABLE);
+    Node document = addVersionedFile(folder, "document");
+    trashService.keepSpaceShare(folder, "/spaces/shared");
+    trashService.keepReadAccess(document, "mary");
+    session.save();
+    String documentPath = document.getPath();
+    String trashedPath = trashNode.getPath() + "/document";
+    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
+    // The folder is given its share first, while another user sends its document to the trash
+    doAnswer(invocation -> {
+      Session other = repository.getSystemSession(COLLABORATION_WS);
+      try {
+        other.move(documentPath, trashedPath);
+        other.save();
+      } finally {
+        other.logout();
+      }
+      return "";
+    }).when(shareDocumentService).publishDocumentToSpace(eq("/spaces/shared"),
+                                                         argThat(node -> true),
+                                                         eq(""),
+                                                         eq(PermissionType.READ),
+                                                         eq(false));
+    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
+    try {
+      trashService.giveKeptAccess(COLLABORATION_WS, folder.getUUID());
+    } finally {
+      container.unregisterComponent(IShareDocumentService.class);
+    }
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedDocument = (Node) saved.getItem(trashedPath);
+      assertFalse(reads(savedDocument, "mary"));
+      assertEquals(List.of("mary"), readValues(savedDocument, TrashService.RESTORE_READERS));
+    } finally {
+      saved.logout();
+    }
+
+    session.refresh(false);
+    trashNode.remove();
+    testNode.remove();
+    session.save();
+  }
+
   private boolean isTrashCleanerJob(ComponentPlugin plugin) {
     PropertiesParam jobInfo = plugin.getInitParams() == null ? null : plugin.getInitParams().getPropertiesParam("cronjob.info");
     return jobInfo != null && TRASH_CLEANER_JOB_CLASS.equals(jobInfo.getProperty("job"));
@@ -500,6 +1004,51 @@ public class TestTrashService extends BaseWCMTestCase {
 
   private Node getOrAdd(Node rootNode, String path) throws RepositoryException {
     return rootNode.hasNode(path) ? rootNode.getNode(path) : rootNode.addNode(path);
+  }
+
+  /** A folder only administrators may read, so that what it holds inherits no reader. */
+  private Node addClosedFolder(String path) throws RepositoryException {
+    Node folder = addNewNode(path);
+    folder.addMixin("exo:privilegeable");
+    ((ExtendedNode) folder).setPermissions(Map.of("*:/platform/administrators", PermissionType.ALL));
+    session.save();
+    return folder;
+  }
+
+  /** A file with a first version, checked out again as the Documents app leaves one. */
+  private Node addVersionedFile(Node parent, String name) throws RepositoryException {
+    Node file = parent.addNode(name, "nt:file");
+    Node content = file.addNode("jcr:content", "nt:resource");
+    content.setProperty("jcr:mimeType", "text/plain");
+    content.setProperty("jcr:lastModified", Calendar.getInstance());
+    content.setProperty("jcr:data", new ByteArrayInputStream("content".getBytes()));
+    file.addMixin("mix:versionable");
+    session.save();
+    file.checkin();
+    file.checkout();
+    return file;
+  }
+
+  private static List<String> readValues(Node node, String property) throws RepositoryException {
+    List<String> values = new ArrayList<>();
+    if (node.hasProperty(property)) {
+      for (Value value : node.getProperty(property).getValues()) {
+        values.add(value.getString());
+      }
+    }
+    return values;
+  }
+
+  private static boolean reads(Node node, String identity) throws RepositoryException {
+    return ((ExtendedNode) node).getACL().getPermissions(identity).contains(PermissionType.READ);
+  }
+
+  private static boolean hasPath(Node node, String path) {
+    try {
+      return node.getPath().equals(path);
+    } catch (RepositoryException e) {
+      return false;
+    }
   }
 
   private Node addNewNode(String path) throws RepositoryException {

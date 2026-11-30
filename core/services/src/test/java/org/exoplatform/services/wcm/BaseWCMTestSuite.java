@@ -30,6 +30,7 @@ import org.exoplatform.services.attachments.listener.NoteAttachmentUpdateListene
 import org.exoplatform.services.attachments.listener.TestUpdateContentPermissionsListenerAccessList;
 import org.exoplatform.services.attachments.listener.UpdateContentPermissionsListenerTest;
 import org.exoplatform.services.attachments.service.ActivityFilesDownloadTest;
+import org.exoplatform.services.cms.documents.listener.RestoredDocumentAccessListenerTest;
 import org.exoplatform.services.attachments.service.AttachmentServiceTest;
 import org.exoplatform.services.attachments.service.AttachmentServiceImplTest;
 import org.exoplatform.services.attachments.storage.AttachmentStorageImplTest;
@@ -124,6 +125,7 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   NoteAttachmentUpdateListenerTest.class,
   UpdateContentPermissionsListenerTest.class,
   TestUpdateContentPermissionsListenerAccessList.class,
+  RestoredDocumentAccessListenerTest.class,
   DocumentServiceImplTest.class,
   IdentitySessionProviderTest.class,
   WCMCoreUtilsTest.class,

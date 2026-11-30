@@ -237,7 +237,7 @@ public class UpdateContentPermissionsListenerTest {
   }
 
   @Test
-  public void testATrashedDocumentIsGivenNoAccess() throws Exception {
+  public void testATrashedDocumentIsGivenNoAccessAndKeepsItForItsRestore() throws Exception {
     ExtendedNode trashedNode = trashedNode("123", true);
     when(trashedNode.canAddMixin(NodetypeConstant.EXO_PRIVILEGEABLE)).thenReturn(true);
 
@@ -246,7 +246,10 @@ public class UpdateContentPermissionsListenerTest {
     verify(trashedNode, never()).addMixin(anyString());
     verify(trashedNode, never()).setPermission(anyString(), any(String[].class));
     verify(trashedNode, never()).removePermission(anyString(), anyString());
-    verify(trashedNode, never()).save();
+    verify(trashService).keepReadAccess(trashedNode, "*:/spaces/test");
+    verify(trashService).keepReadAccess(trashedNode, "any");
+    verify(trashService, never()).dropReadAccess(any(), anyString());
+    verify(trashedNode).save();
   }
 
   @Test
@@ -256,19 +259,23 @@ public class UpdateContentPermissionsListenerTest {
     listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData("space")));
 
     verify(trashedNode).removePermission("any", PermissionType.READ);
+    verify(trashService).dropReadAccess(trashedNode, "any");
+    verify(trashService, never()).keepReadAccess(trashedNode, "any");
+    verify(trashService).keepReadAccess(trashedNode, "*:/spaces/test");
     verify(trashedNode).save();
     verify(trashedNode, never()).setPermission(anyString(), any(String[].class));
   }
 
   @Test
-  public void testATrashedDocumentWithoutPermissionsOfItsOwnIsLeftAsItIs() throws Exception {
+  public void testATrashedDocumentWithoutPermissionsOfItsOwnOnlyLosesTheAllUsersAccessKeptForItsRestore() throws Exception {
     ExtendedNode trashedNode = trashedNode("123", false);
 
     listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData("space")));
 
     verify(trashedNode, never()).removePermission(anyString(), anyString());
     verify(trashedNode, never()).setPermission(anyString(), any(String[].class));
-    verify(trashedNode, never()).save();
+    verify(trashService).dropReadAccess(trashedNode, "any");
+    verify(trashService).keepReadAccess(trashedNode, "*:/spaces/test");
   }
 
   @Test
@@ -278,7 +285,9 @@ public class UpdateContentPermissionsListenerTest {
     listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData(null)));
 
     verify(trashedNode, never()).removePermission(anyString(), anyString());
-    verify(trashedNode, never()).save();
+    verify(trashService, never()).dropReadAccess(any(), anyString());
+    verify(trashService, never()).keepReadAccess(trashedNode, "any");
+    verify(trashService).keepReadAccess(trashedNode, "*:/spaces/test");
   }
 
   @Test
