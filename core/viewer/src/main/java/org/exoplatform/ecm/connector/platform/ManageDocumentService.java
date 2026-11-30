@@ -440,7 +440,8 @@ public class ManageDocumentService implements ResourceContainer {
       if ((workspaceName != null) && (driveName != null) && (currentFolder != null)) {
         Node currentFolderNode = getNode(Text.escapeIllegalJcrChars(driveName),
                                          Text.escapeIllegalJcrChars(workspaceName),
-                                         Text.escapeIllegalJcrChars(currentFolder));
+                                         Text.escapeIllegalJcrChars(currentFolder),
+                                         true);
         String userId = ConversationState.getCurrent().getIdentity().getUserId();
 
         if (!PermissionUtil.canAddNode(currentFolderNode)){
@@ -687,6 +688,19 @@ public class ManageDocumentService implements ResourceContainer {
    * @throws Exception
    */
   private Node getNode(String driveName, String workspaceName, String currentFolder) throws Exception {
+    return getNode(driveName, workspaceName, currentFolder, false);
+  }
+
+  /**
+   * Walks to the folder with the caller's session, so every node it returns
+   * carries the caller's rights.
+   *
+   * @param createMissingAsSystem whether a folder missing under the root
+   *          folder of a space is created with a system session, as an upload
+   *          into the editors' image folders needs: the created folder is then
+   *          read back with the caller's session
+   */
+  Node getNode(String driveName, String workspaceName, String currentFolder, boolean createMissingAsSystem) throws Exception {
     Session session = getSession(workspaceName);
     DriveData driveData = manageDriveService.getDriveByName(Text.escapeIllegalJcrChars(driveName));
     String driveHomePath = driveData.getHomePath();
@@ -703,10 +717,7 @@ public class ManageDocumentService implements ResourceContainer {
       if(driveHomePath.contains("/Documents")) {
         driveRootPath = driveHomePath.substring(0, driveHomePath.indexOf("/Documents"));
       }
-      // Need system session to create the folder if it does not exist
-      SessionProvider sessionProvider = SessionProvider.createSystemProvider();
-      Session systemSession = sessionProvider.getSession(workspaceName, getCurrentRepository());
-      node = (Node) systemSession.getItem(Text.escapeIllegalJcrChars(driveRootPath));
+      node = (Node) session.getItem(Text.escapeIllegalJcrChars(driveRootPath));
       currentFolder = currentFolder.substring("DRIVE_ROOT_NODE/".length());
     }
 
@@ -724,29 +735,59 @@ public class ManageDocumentService implements ResourceContainer {
         node = checkUnder(node.getNode(folder), driveRootPath, currentFolder, driveName);
       } else if (node.hasNode(cleanFolderName)) {
         node = checkUnder(node.getNode(cleanFolderName), driveRootPath, currentFolder, driveName);
+      } else if (driveRootPath != null && createMissingAsSystem) {
+        node = createFolderAsSystem(node, folder, cleanFolderName, workspaceName, currentFolder, driveName);
       } else {
-        // create new folder
-        String name = Text.escapeIllegalJcrChars(org.exoplatform.services.cms.impl.Utils.cleanString(folder));
-        name = (StringUtils.isEmpty(name)) ? DEFAULT_NAME : name;
-        Node newNode = node.addNode(name, NodetypeConstant.NT_FOLDER);
-        if (!newNode.hasProperty(NodetypeConstant.EXO_TITLE)) {
-          newNode.addMixin(NodetypeConstant.EXO_RSS_ENABLE);
-        }
-        newNode.setProperty(NodetypeConstant.EXO_TITLE, org.exoplatform.services.cms.impl.Utils.cleanDocumentTitle(folder));
-
-        // Update permissions
-        if (newNode.canAddMixin("mix:referenceable")) {
-          newNode.addMixin("mix:referenceable");
-        }
-
-        node.save();
-        node = newNode;
+        node = createFolder(node, folder);
       }
       if (node.isNodeType(NodetypeConstant.EXO_SYMLINK)) {
         node = checkUnder(linkManager.getTarget(node), driveRootPath, currentFolder, driveName);
       }
     }
     return node;
+  }
+
+  /**
+   * Creates the folder with a system session, then reads it back with the
+   * session of the parent, the caller's.
+   *
+   * @throws PathNotFoundException when the folder exists but the caller cannot
+   *           read it
+   */
+  private Node createFolderAsSystem(Node parent,
+                                    String folder,
+                                    String cleanFolderName,
+                                    String workspaceName,
+                                    String currentFolder,
+                                    String driveName) throws Exception {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    String createdPath;
+    try {
+      Session systemSession = systemProvider.getSession(workspaceName, getCurrentRepository());
+      Node systemParent = (Node) systemSession.getItem(parent.getPath());
+      if (systemParent.hasNode(folder) || systemParent.hasNode(cleanFolderName)) {
+        throw new PathNotFoundException("Folder " + currentFolder + " is not a folder of drive " + driveName);
+      }
+      createdPath = createFolder(systemParent, folder).getPath();
+    } finally {
+      systemProvider.close();
+    }
+    return (Node) parent.getSession().getItem(createdPath);
+  }
+
+  private Node createFolder(Node parent, String folder) throws RepositoryException {
+    String name = Text.escapeIllegalJcrChars(org.exoplatform.services.cms.impl.Utils.cleanString(folder));
+    name = (StringUtils.isEmpty(name)) ? DEFAULT_NAME : name;
+    Node newNode = parent.addNode(name, NodetypeConstant.NT_FOLDER);
+    if (!newNode.hasProperty(NodetypeConstant.EXO_TITLE)) {
+      newNode.addMixin(NodetypeConstant.EXO_RSS_ENABLE);
+    }
+    newNode.setProperty(NodetypeConstant.EXO_TITLE, org.exoplatform.services.cms.impl.Utils.cleanDocumentTitle(folder));
+    if (newNode.canAddMixin("mix:referenceable")) {
+      newNode.addMixin("mix:referenceable");
+    }
+    parent.save();
+    return newNode;
   }
 
   /**

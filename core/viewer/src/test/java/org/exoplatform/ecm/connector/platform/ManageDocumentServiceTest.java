@@ -32,6 +32,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 import javax.jcr.AccessDeniedException;
 import javax.jcr.NamespaceException;
 import javax.jcr.Node;
+import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.ws.rs.core.Response;
@@ -249,6 +250,136 @@ public class ManageDocumentServiceTest {
 
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
     verify(images).remove();
+  }
+
+  /**
+   * A space-root path is walked with the caller's session, whose rights the
+   * repository applies to the returned node, and no system session is opened.
+   * The mutant that reads the space root through a system session gets no
+   * node from it and touches it.
+   */
+  @Test
+  public void aSpaceRootPathIsWalkedWithTheCallersSession() throws Exception {
+    Session systemSession = mockSystemSession();
+    Node spaceRoot = mock(Node.class);
+    when(session.getItem("path")).thenReturn(spaceRoot);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(mock(Node.class));
+    Node images = mock(Node.class);
+    when(spaceRoot.hasNode("images")).thenReturn(true);
+    when(spaceRoot.getNode("images")).thenReturn(images);
+    when(images.getPath()).thenReturn("path/images");
+    when(images.getParent()).thenReturn(mock(Node.class));
+
+    Response response = manageDocumentService.deleteFolderOrFile(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/images");
+
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    verify(images).remove();
+    verifyNoInteractions(systemSession);
+  }
+
+  /**
+   * The space root itself, which a path with nothing after the marker names,
+   * is removed only if the caller's session may remove it.
+   */
+  @Test
+  public void theSpaceRootIsRemovedOnlyWithTheCallersRights() throws Exception {
+    Session systemSession = mockSystemSession();
+    Node spaceRoot = mock(Node.class);
+    when(session.getItem("path")).thenReturn(spaceRoot);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(mock(Node.class));
+    when(spaceRoot.getParent()).thenReturn(mock(Node.class));
+    doThrow(new AccessDeniedException("user cannot remove")).when(spaceRoot).remove();
+
+    Response response = manageDocumentService.deleteFolderOrFile(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/");
+
+    assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
+    verifyNoInteractions(systemSession);
+  }
+
+  /**
+   * Only the upload creates a missing folder under the space root with a
+   * system session: a folder creation does it with the caller's session.
+   */
+  @Test
+  public void aFolderCreationCreatesAMissingSpaceRootFolderAsTheCaller() throws Exception {
+    Session systemSession = mockSystemSession();
+    Node spaceRoot = mock(Node.class);
+    when(session.getItem("path")).thenReturn(spaceRoot);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(mock(Node.class));
+    when(spaceRoot.addNode("missing", NodetypeConstant.NT_FOLDER)).thenThrow(new AccessDeniedException("user cannot add"));
+
+    Response response = manageDocumentService.createFolder(".spaces.space_one",
+                                                           "collaboration",
+                                                           "DRIVE_ROOT_NODE/missing",
+                                                           "folder",
+                                                           NodetypeConstant.NT_FOLDER,
+                                                           false);
+
+    assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
+    verifyNoInteractions(systemSession);
+  }
+
+  /**
+   * An upload creates a missing image folder under the space root with a
+   * system session, closes it, then returns the folder as the caller's
+   * session reads it.
+   */
+  @Test
+  public void anUploadCreatesAMissingImageFolderAsSystemThenReadsItAsTheCaller() throws Exception {
+    Session systemSession = mockSystemSession();
+    SessionProvider systemSessionProvider = SessionProvider.createSystemProvider();
+    Node spaceRoot = mock(Node.class);
+    when(session.getItem("path")).thenReturn(spaceRoot);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(mock(Node.class));
+    when(spaceRoot.getPath()).thenReturn("path");
+    when(spaceRoot.getSession()).thenReturn(session);
+    Node systemSpaceRoot = mock(Node.class);
+    when(systemSession.getItem("path")).thenReturn(systemSpaceRoot);
+    Node created = mock(Node.class);
+    when(systemSpaceRoot.addNode("images", NodetypeConstant.NT_FOLDER)).thenReturn(created);
+    when(created.getPath()).thenReturn("path/images");
+    Node imagesAsCaller = mock(Node.class);
+    when(session.getItem("path/images")).thenReturn(imagesAsCaller);
+
+    Node folder = manageDocumentService.getNode(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/images", true);
+
+    assertSame(imagesAsCaller, folder);
+    verify(systemSpaceRoot).save();
+    verify(systemSessionProvider).close();
+    verify(spaceRoot, never()).addNode(anyString(), anyString());
+  }
+
+  /**
+   * An upload into a folder that exists under the space root but that the
+   * caller cannot read is refused: the system session creates nothing and
+   * returns nothing.
+   */
+  @Test
+  public void anUploadIntoAFolderTheCallerCannotReadIsRefused() throws Exception {
+    Session systemSession = mockSystemSession();
+    SessionProvider systemSessionProvider = SessionProvider.createSystemProvider();
+    Node spaceRoot = mock(Node.class);
+    when(session.getItem("path")).thenReturn(spaceRoot);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(mock(Node.class));
+    when(spaceRoot.getPath()).thenReturn("path");
+    Node systemSpaceRoot = mock(Node.class);
+    when(systemSession.getItem("path")).thenReturn(systemSpaceRoot);
+    when(systemSpaceRoot.hasNode("hidden")).thenReturn(true);
+
+    assertThrows(PathNotFoundException.class,
+                 () -> manageDocumentService.getNode(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/hidden", true));
+    verify(systemSpaceRoot, never()).addNode(anyString(), anyString());
+    verify(systemSpaceRoot, never()).getNode(anyString());
+    verify(systemSessionProvider).close();
+  }
+
+  private Session mockSystemSession() throws RepositoryException {
+    Session systemSession = mock(Session.class);
+    SessionProvider systemSessionProvider = mock(SessionProvider.class);
+    lenient().when(systemSessionProvider.getSession(anyString(), any())).thenReturn(systemSession);
+    WCM_CORE_UTILS.when(WCMCoreUtils::getSystemSessionProvider).thenReturn(systemSessionProvider);
+    SESSION_PROVIDER.when(SessionProvider::createSystemProvider).thenReturn(systemSessionProvider);
+    return systemSession;
   }
 
   /**
