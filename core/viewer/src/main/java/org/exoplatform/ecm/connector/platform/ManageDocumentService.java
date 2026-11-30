@@ -133,6 +133,12 @@ public class ManageDocumentService implements ResourceContainer {
 
   private static final String NEW_APP = "newApp";
 
+  /**
+   * The folders, relative to the root folder of a space, that the notes and
+   * the news editors upload their images into
+   */
+  private static final List<String> EDITOR_IMAGE_FOLDERS = List.of("notes/images", "News/images");
+
   /** The limit size of uploaded file. */
   private int                 limit;
 
@@ -313,6 +319,8 @@ public class ManageDocumentService implements ResourceContainer {
    * @param workspaceName The workspace name.
    * @param currentFolder The path to the folder where a child folder is added.
    * @param folderName The folder name.
+   * @param folderNodeType The node type of the created folder.
+   * @param isSystem Whether the created folder is hidden.
    * @return {@link Document} which contains the created folder.
    * @anchor ManageDocumentService.createFolder
    */
@@ -326,7 +334,7 @@ public class ManageDocumentService implements ResourceContainer {
                                @QueryParam("folderNodeType") @DefaultValue("nt:folder") String folderNodeType,
                                @QueryParam("isSystem") @DefaultValue("false") boolean isSystem) {
     try {
-      Node node = getNode(driveName, workspaceName, currentFolder, isSystem);
+      Node node = getNode(driveName, workspaceName, currentFolder);
       // The name automatically determined from the title according to the current algorithm.
       String name = Text.escapeIllegalJcrChars(Utils.cleanName(folderName));
       // Set default name if new title contain no valid character
@@ -438,7 +446,8 @@ public class ManageDocumentService implements ResourceContainer {
       if ((workspaceName != null) && (driveName != null) && (currentFolder != null)) {
         Node currentFolderNode = getNode(Text.escapeIllegalJcrChars(driveName),
                                          Text.escapeIllegalJcrChars(workspaceName),
-                                         Text.escapeIllegalJcrChars(currentFolder));
+                                         Text.escapeIllegalJcrChars(currentFolder),
+                                         true);
         String userId = ConversationState.getCurrent().getIdentity().getUserId();
 
         if (!PermissionUtil.canAddNode(currentFolderNode)){
@@ -689,23 +698,17 @@ public class ManageDocumentService implements ResourceContainer {
   }
 
   /**
-   * This function gets or creates the folder where the files will be stored
-   * @param driveName the name of the selected JCR drive
-   * @param workspaceName The name of the JCR workspace
-   * @param currentFolder The folder where the files will be stored
-   *                      for spaces, the currentFolder will be created directly under the Documents folder of the space.
-   *                      If the currentFolder param is preceded with 'DRIVE_ROOT_NODE' then currentFolder will be created under the root folder of the space
-   * @param isSystem use system session if true
-   * @return Node object representing the parent folder where the files will be uploaded
-   * @throws Exception
+   * Walks to the folder with the caller's session, so every node it returns
+   * carries the caller's rights.
+   *
+   * @param createMissingAsSystem whether a missing folder of the editors' image
+   *          folders under the root folder of a space ({@link #EDITOR_IMAGE_FOLDERS})
+   *          is created with a system session, as an upload into them needs:
+   *          the created folder is then read back with the caller's session.
+   *          Any other missing folder is created with the caller's session
    */
-  private Node getNode(String driveName, String workspaceName, String currentFolder, boolean isSystem) throws Exception {
-    Session session;
-    if (isSystem) {
-      session = getSystemSession(workspaceName);
-    } else {
-      session = getSession(workspaceName);
-    }
+  Node getNode(String driveName, String workspaceName, String currentFolder, boolean createMissingAsSystem) throws Exception {
+    Session session = getSession(workspaceName);
     DriveData driveData = manageDriveService.getDriveByName(Text.escapeIllegalJcrChars(driveName));
     String driveHomePath = driveData.getHomePath();
     String userId = ConversationState.getCurrent().getIdentity().getUserId();
@@ -715,58 +718,112 @@ public class ManageDocumentService implements ResourceContainer {
       return node;
     }
     // Check if we store the file under Documents folder or under the root folder of the space
+    String driveRootPath = null;
     if(driveName.startsWith(".spaces.") && currentFolder.startsWith("DRIVE_ROOT_NODE")) {
-      String driveRootPath = driveHomePath;
+      driveRootPath = driveHomePath;
       if(driveHomePath.contains("/Documents")) {
         driveRootPath = driveHomePath.substring(0, driveHomePath.indexOf("/Documents"));
       }
-      // Need system session to create the folder if it does not exist
-      SessionProvider sessionProvider = SessionProvider.createSystemProvider();
-      Session systemSession = sessionProvider.getSession(workspaceName, getCurrentRepository());
-      node = (Node) systemSession.getItem(Text.escapeIllegalJcrChars(driveRootPath));
+      node = (Node) session.getItem(Text.escapeIllegalJcrChars(driveRootPath));
       currentFolder = currentFolder.substring("DRIVE_ROOT_NODE/".length());
     }
 
     List<String> foldersNames = Arrays.stream(currentFolder.split("/")).filter(item -> !item.isEmpty()).toList().stream().toList();
     for (String folder : foldersNames) {
+      // refuse any segment the repository resolves to the current or the parent node
+      String segment = StringUtils.substringAfterLast(":" + folder.strip().replaceFirst("\\[[^\\]]*\\]$", ""), ":");
+      if (".".equals(segment) || "..".equals(segment)) {
+        throw new PathNotFoundException("Folder " + currentFolder + " is not a folder of drive " + driveName);
+      }
+    }
+    for (String folder : foldersNames) {
       String cleanFolderName = org.exoplatform.services.jcr.util.Text.escapeIllegalJcrChars(org.exoplatform.services.cms.impl.Utils.cleanString(folder));
       if (node.hasNode(folder)) {
-        node = node.getNode(folder);
+        node = checkUnder(node.getNode(folder), driveRootPath, currentFolder, driveName);
       } else if (node.hasNode(cleanFolderName)) {
-        node = node.getNode(cleanFolderName);
+        node = checkUnder(node.getNode(cleanFolderName), driveRootPath, currentFolder, driveName);
+      } else if (driveRootPath != null && createMissingAsSystem && isEditorImageFolder(node, folder, driveRootPath)) {
+        node = createFolderAsSystem(node, folder, cleanFolderName, workspaceName, currentFolder, driveName);
       } else {
-        // create new folder
-        String name = Text.escapeIllegalJcrChars(org.exoplatform.services.cms.impl.Utils.cleanString(folder));
-        name = (StringUtils.isEmpty(name)) ? DEFAULT_NAME : name;
-        Node newNode = node.addNode(name, NodetypeConstant.NT_FOLDER);
-        if (!newNode.hasProperty(NodetypeConstant.EXO_TITLE)) {
-          newNode.addMixin(NodetypeConstant.EXO_RSS_ENABLE);
-        }
-        newNode.setProperty(NodetypeConstant.EXO_TITLE, org.exoplatform.services.cms.impl.Utils.cleanDocumentTitle(folder));
-
-        // Update permissions
-        if (newNode.canAddMixin("mix:referenceable")) {
-          newNode.addMixin("mix:referenceable");
-        }
-
-        node.save();
-        node = newNode;
+        node = createFolder(node, folder);
       }
       if (node.isNodeType(NodetypeConstant.EXO_SYMLINK)) {
-        node = linkManager.getTarget(node);
+        node = checkUnder(linkManager.getTarget(node), driveRootPath, currentFolder, driveName);
       }
+    }
+    return node;
+  }
+
+  /**
+   * @return whether the folder, created under the parent, is one of the editors'
+   *         image folders under the root folder of the space, or a folder above
+   *         one of them
+   */
+  private boolean isEditorImageFolder(Node parent, String folder, String driveRootPath) throws RepositoryException {
+    String parentPath = parent.getPath();
+    if (!parentPath.equals(driveRootPath) && !parentPath.startsWith(driveRootPath + "/")) {
+      return false;
+    }
+    String relativePath = StringUtils.removeStart(parentPath.substring(driveRootPath.length()) + "/" + folder, "/");
+    return EDITOR_IMAGE_FOLDERS.stream().anyMatch(imageFolder -> imageFolder.equals(relativePath) || imageFolder.startsWith(relativePath + "/"));
+  }
+
+  /**
+   * Creates the folder with a system session, then reads it back with the
+   * session of the parent, the caller's.
+   *
+   * @throws PathNotFoundException when the folder exists but the caller cannot
+   *           read it
+   */
+  private Node createFolderAsSystem(Node parent,
+                                    String folder,
+                                    String cleanFolderName,
+                                    String workspaceName,
+                                    String currentFolder,
+                                    String driveName) throws Exception {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    String createdPath;
+    try {
+      Session systemSession = systemProvider.getSession(workspaceName, getCurrentRepository());
+      Node systemParent = (Node) systemSession.getItem(parent.getPath());
+      if (systemParent.hasNode(folder) || systemParent.hasNode(cleanFolderName)) {
+        throw new PathNotFoundException("Folder " + currentFolder + " is not a folder of drive " + driveName);
+      }
+      createdPath = createFolder(systemParent, folder).getPath();
+    } finally {
+      systemProvider.close();
+    }
+    return (Node) parent.getSession().getItem(createdPath);
+  }
+
+  private Node createFolder(Node parent, String folder) throws RepositoryException {
+    String name = Text.escapeIllegalJcrChars(org.exoplatform.services.cms.impl.Utils.cleanString(folder));
+    name = (StringUtils.isEmpty(name)) ? DEFAULT_NAME : name;
+    Node newNode = parent.addNode(name, NodetypeConstant.NT_FOLDER);
+    if (!newNode.hasProperty(NodetypeConstant.EXO_TITLE)) {
+      newNode.addMixin(NodetypeConstant.EXO_RSS_ENABLE);
+    }
+    newNode.setProperty(NodetypeConstant.EXO_TITLE, org.exoplatform.services.cms.impl.Utils.cleanDocumentTitle(folder));
+    if (newNode.canAddMixin("mix:referenceable")) {
+      newNode.addMixin("mix:referenceable");
+    }
+    parent.save();
+    return newNode;
+  }
+
+  /**
+   * @return the node, when no root path is given or it is that root or below it
+   * @throws PathNotFoundException otherwise
+   */
+  private Node checkUnder(Node node, String rootPath, String currentFolder, String driveName) throws RepositoryException {
+    if (rootPath != null && !node.getPath().equals(rootPath) && !node.getPath().startsWith(rootPath + "/")) {
+      throw new PathNotFoundException("Folder " + currentFolder + " is not a folder of drive " + driveName);
     }
     return node;
   }
 
   private Session getSession(String workspaceName) throws Exception {
     SessionProvider sessionProvider = WCMCoreUtils.getUserSessionProvider();
-    ManageableRepository manageableRepository = getCurrentRepository();
-    return sessionProvider.getSession(workspaceName, manageableRepository);
-  }
-
-  private Session getSystemSession(String workspaceName) throws Exception {
-    SessionProvider sessionProvider = WCMCoreUtils.getSystemSessionProvider();
     ManageableRepository manageableRepository = getCurrentRepository();
     return sessionProvider.getSession(workspaceName, manageableRepository);
   }
