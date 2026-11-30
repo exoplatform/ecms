@@ -198,7 +198,7 @@ public class FileSearchServiceConnector extends ElasticSearchServiceConnector {
    * @return the service, or null when the container holds none
    */
   SearchMatchService getSearchMatchService() {
-    ExoContainer container = ExoContainerContext.getCurrentContainer();
+    ExoContainer container = ExoContainerContext.getCurrentContainerIfPresent();
     return container == null ? null : container.getComponentInstanceOfType(SearchMatchService.class);
   }
 

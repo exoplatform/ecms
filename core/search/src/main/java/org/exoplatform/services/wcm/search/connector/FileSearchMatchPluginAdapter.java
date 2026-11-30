@@ -21,6 +21,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import org.exoplatform.services.log.ExoLogger;
+import org.exoplatform.services.log.Log;
 import org.exoplatform.services.wcm.search.model.FileSearchMatchRequest;
 import org.exoplatform.services.wcm.search.model.FileSearchMatches;
 
@@ -43,6 +45,8 @@ class FileSearchMatchPluginAdapter implements SearchMatchPlugin {
 
   /** The search-match content type of files. */
   static final String                 DOCUMENT_CONTENT_TYPE = "document";
+
+  private static final Log            LOG                   = ExoLogger.getLogger(FileSearchMatchPluginAdapter.class.getName());
 
   private final FileSearchMatchPlugin plugin;
 
@@ -75,18 +79,26 @@ class FileSearchMatchPluginAdapter implements SearchMatchPlugin {
   /**
    * Asks the deprecated contributor with the same request, and converts its
    * match lines to the social shape; a null answer is empty. The ids pass
-   * unchanged: social's search-match service applies the id grammar.
+   * unchanged: social's search-match service applies the id grammar. A
+   * contributor that fails is logged under its own class name, which the
+   * search-match service cannot see behind this adapter, and answers empty.
    *
    * @param request the viewer, the keyword, the spaces, the limit and the locale
    * @return the answer, never null
    */
   @Override
   public SearchMatches search(SearchMatchRequest request) {
-    FileSearchMatches answer = plugin.search(new FileSearchMatchRequest(request.viewer(),
-                                                                        request.term(),
-                                                                        request.spaceIds(),
-                                                                        request.limit(),
-                                                                        request.locale()));
+    FileSearchMatches answer;
+    try {
+      answer = plugin.search(new FileSearchMatchRequest(request.viewer(),
+                                                        request.term(),
+                                                        request.spaceIds(),
+                                                        request.limit(),
+                                                        request.locale()));
+    } catch (RuntimeException e) {
+      LOG.warn("File search contributor {} failed, skipped: {}", plugin.getClass().getName(), e.getMessage());
+      return SearchMatches.EMPTY;
+    }
     if (answer == null || answer.fileIds() == null) {
       return SearchMatches.EMPTY;
     }

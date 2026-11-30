@@ -61,8 +61,9 @@ public class ElasticSearchServiceConnector extends SearchServiceConnector {
    *
    * @deprecated since 8.0, for removal: use
    *             {@link io.meeds.social.search.service.SearchMatchService#CONTRIBUTED_ID_PATTERN}
-   *             instead, which every contributed id passes before it reaches a
-   *             search request.
+   *             instead, the same shape, which the query builder below
+   *             re-applies to every contributed id it is given, whoever the
+   *             caller.
    */
   @Deprecated(since = "8.0", forRemoval = true)
   public static final String CONTRIBUTED_ID_PATTERN = "[A-Za-z0-9-]{1,64}";
@@ -387,7 +388,8 @@ public class ElasticSearchServiceConnector extends SearchServiceConnector {
     String safeOrder = "asc".equalsIgnoreCase(order) ? "asc" : "desc";
     List<String> ids = contributedIds == null ? List.of()
                                               : contributedIds.stream()
-                                                              .filter(id -> id != null && id.matches(CONTRIBUTED_ID_PATTERN))
+                                                              .filter(id -> id != null
+                                                                            && id.matches(io.meeds.social.search.service.SearchMatchService.CONTRIBUTED_ID_PATTERN))
                                                               .distinct()
                                                               .toList();
     StringBuilder esQuery = new StringBuilder();

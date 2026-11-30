@@ -217,6 +217,16 @@ public class FileSearchContributionsTest {
     assertSame(SearchMatches.EMPTY, adapter.search(new SearchMatchRequest(viewer, "N", List.of(), 10, Locale.ENGLISH)));
   }
 
+  @Test
+  public void testAdapterAnswersEmptyWhenTheDeprecatedContributorFails() {
+    FileSearchMatchPlugin legacy = mock(FileSearchMatchPlugin.class);
+    when(legacy.search(any())).thenThrow(new IllegalStateException("down"));
+    FileSearchMatchPluginAdapter adapter = new FileSearchMatchPluginAdapter(legacy);
+
+    assertSame(SearchMatches.EMPTY,
+               adapter.search(new SearchMatchRequest(new Identity("user1"), "N", List.of(), 10, Locale.ENGLISH)));
+  }
+
   /**
    * A keyword holding a backslash, a white space other than a space, or a
    * leading separator still writes a request the engine can read: the
