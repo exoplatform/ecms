@@ -133,6 +133,12 @@ public class ManageDocumentService implements ResourceContainer {
 
   private static final String NEW_APP = "newApp";
 
+  /**
+   * The folders, relative to the root folder of a space, that the notes and
+   * the news editors upload their images into
+   */
+  private static final List<String> EDITOR_IMAGE_FOLDERS = List.of("notes/images", "News/images");
+
   /** The limit size of uploaded file. */
   private int                 limit;
 
@@ -695,10 +701,11 @@ public class ManageDocumentService implements ResourceContainer {
    * Walks to the folder with the caller's session, so every node it returns
    * carries the caller's rights.
    *
-   * @param createMissingAsSystem whether a folder missing under the root
-   *          folder of a space is created with a system session, as an upload
-   *          into the editors' image folders needs: the created folder is then
-   *          read back with the caller's session
+   * @param createMissingAsSystem whether a missing folder of the editors' image
+   *          folders under the root folder of a space ({@link #EDITOR_IMAGE_FOLDERS})
+   *          is created with a system session, as an upload into them needs:
+   *          the created folder is then read back with the caller's session.
+   *          Any other missing folder is created with the caller's session
    */
   Node getNode(String driveName, String workspaceName, String currentFolder, boolean createMissingAsSystem) throws Exception {
     Session session = getSession(workspaceName);
@@ -735,7 +742,7 @@ public class ManageDocumentService implements ResourceContainer {
         node = checkUnder(node.getNode(folder), driveRootPath, currentFolder, driveName);
       } else if (node.hasNode(cleanFolderName)) {
         node = checkUnder(node.getNode(cleanFolderName), driveRootPath, currentFolder, driveName);
-      } else if (driveRootPath != null && createMissingAsSystem) {
+      } else if (driveRootPath != null && createMissingAsSystem && isEditorImageFolder(node, folder, driveRootPath)) {
         node = createFolderAsSystem(node, folder, cleanFolderName, workspaceName, currentFolder, driveName);
       } else {
         node = createFolder(node, folder);
@@ -745,6 +752,20 @@ public class ManageDocumentService implements ResourceContainer {
       }
     }
     return node;
+  }
+
+  /**
+   * @return whether the folder, created under the parent, is one of the editors'
+   *         image folders under the root folder of the space, or a folder above
+   *         one of them
+   */
+  private boolean isEditorImageFolder(Node parent, String folder, String driveRootPath) throws RepositoryException {
+    String parentPath = parent.getPath();
+    if (!parentPath.equals(driveRootPath) && !parentPath.startsWith(driveRootPath + "/")) {
+      return false;
+    }
+    String relativePath = StringUtils.removeStart(parentPath.substring(driveRootPath.length()) + "/" + folder, "/");
+    return EDITOR_IMAGE_FOLDERS.stream().anyMatch(imageFolder -> imageFolder.equals(relativePath) || imageFolder.startsWith(relativePath + "/"));
   }
 
   /**

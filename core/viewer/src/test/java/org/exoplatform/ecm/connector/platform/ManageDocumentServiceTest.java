@@ -320,9 +320,8 @@ public class ManageDocumentServiceTest {
   }
 
   /**
-   * An upload creates a missing image folder under the space root with a
-   * system session, closes it, then returns the folder as the caller's
-   * session reads it.
+   * An upload creates a missing editors' image folder with a system session,
+   * closes it, then returns the folder as the caller's session reads it.
    */
   @Test
   public void anUploadCreatesAMissingImageFolderAsSystemThenReadsItAsTheCaller() throws Exception {
@@ -331,28 +330,73 @@ public class ManageDocumentServiceTest {
     Node spaceRoot = mock(Node.class);
     when(session.getItem("path")).thenReturn(spaceRoot);
     lenient().when(session.getItem("personalDrivePath")).thenReturn(mock(Node.class));
-    when(spaceRoot.getPath()).thenReturn("path");
-    when(spaceRoot.getSession()).thenReturn(session);
-    Node systemSpaceRoot = mock(Node.class);
-    when(systemSession.getItem("path")).thenReturn(systemSpaceRoot);
+    Node notes = mock(Node.class);
+    when(spaceRoot.hasNode("notes")).thenReturn(true);
+    when(spaceRoot.getNode("notes")).thenReturn(notes);
+    when(notes.getPath()).thenReturn("path/notes");
+    when(notes.getSession()).thenReturn(session);
+    Node systemNotes = mock(Node.class);
+    when(systemSession.getItem("path/notes")).thenReturn(systemNotes);
     Node created = mock(Node.class);
-    when(systemSpaceRoot.addNode("images", NodetypeConstant.NT_FOLDER)).thenReturn(created);
-    when(created.getPath()).thenReturn("path/images");
+    when(systemNotes.addNode("images", NodetypeConstant.NT_FOLDER)).thenReturn(created);
+    when(created.getPath()).thenReturn("path/notes/images");
     Node imagesAsCaller = mock(Node.class);
-    when(session.getItem("path/images")).thenReturn(imagesAsCaller);
+    when(session.getItem("path/notes/images")).thenReturn(imagesAsCaller);
 
-    Node folder = manageDocumentService.getNode(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/images", true);
+    Node folder = manageDocumentService.getNode(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/notes/images", true);
 
     assertSame(imagesAsCaller, folder);
-    verify(systemSpaceRoot).save();
+    verify(systemNotes).save();
     verify(systemSessionProvider).close();
-    verify(spaceRoot, never()).addNode(anyString(), anyString());
+    verify(notes, never()).addNode(anyString(), anyString());
   }
 
   /**
-   * An upload into a folder that exists under the space root but that the
-   * caller cannot read is refused: the system session creates nothing and
-   * returns nothing.
+   * An upload creates any other missing folder with the caller's session: below
+   * a folder the caller can read but not write, it creates nothing.
+   */
+  @Test
+  public void anUploadCreatesAMissingFolderOutsideTheImageFoldersAsTheCaller() throws Exception {
+    Session systemSession = mockSystemSession();
+    Node spaceRoot = mock(Node.class);
+    when(session.getItem("path")).thenReturn(spaceRoot);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(mock(Node.class));
+    Node readOnly = mock(Node.class);
+    when(spaceRoot.hasNode("ReadOnly")).thenReturn(true);
+    when(spaceRoot.getNode("ReadOnly")).thenReturn(readOnly);
+    when(readOnly.getPath()).thenReturn("path/ReadOnly");
+    when(readOnly.addNode("new", NodetypeConstant.NT_FOLDER)).thenThrow(new AccessDeniedException("user cannot add"));
+
+    assertThrows(AccessDeniedException.class,
+                 () -> manageDocumentService.getNode(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/ReadOnly/new", true));
+    verifyNoInteractions(systemSession);
+  }
+
+  /**
+   * Below an editors' top folder, only its image folder is created with a
+   * system session: another missing folder there is created as the caller.
+   */
+  @Test
+  public void anUploadCreatesAnotherFolderOfTheNotesFolderAsTheCaller() throws Exception {
+    Session systemSession = mockSystemSession();
+    Node spaceRoot = mock(Node.class);
+    when(session.getItem("path")).thenReturn(spaceRoot);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(mock(Node.class));
+    Node notes = mock(Node.class);
+    when(spaceRoot.hasNode("notes")).thenReturn(true);
+    when(spaceRoot.getNode("notes")).thenReturn(notes);
+    when(notes.getPath()).thenReturn("path/notes");
+    when(notes.addNode("other", NodetypeConstant.NT_FOLDER)).thenThrow(new AccessDeniedException("user cannot add"));
+
+    assertThrows(AccessDeniedException.class,
+                 () -> manageDocumentService.getNode(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/notes/other", true));
+    verifyNoInteractions(systemSession);
+  }
+
+  /**
+   * An upload into an editors' image folder that exists under the space root
+   * but that the caller cannot read is refused: the system session creates
+   * nothing and returns nothing.
    */
   @Test
   public void anUploadIntoAFolderTheCallerCannotReadIsRefused() throws Exception {
@@ -364,10 +408,10 @@ public class ManageDocumentServiceTest {
     when(spaceRoot.getPath()).thenReturn("path");
     Node systemSpaceRoot = mock(Node.class);
     when(systemSession.getItem("path")).thenReturn(systemSpaceRoot);
-    when(systemSpaceRoot.hasNode("hidden")).thenReturn(true);
+    when(systemSpaceRoot.hasNode("notes")).thenReturn(true);
 
     assertThrows(PathNotFoundException.class,
-                 () -> manageDocumentService.getNode(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/hidden", true));
+                 () -> manageDocumentService.getNode(".spaces.space_one", "collaboration", "DRIVE_ROOT_NODE/notes/images", true));
     verify(systemSpaceRoot, never()).addNode(anyString(), anyString());
     verify(systemSpaceRoot, never()).getNode(anyString());
     verify(systemSessionProvider).close();
