@@ -23,7 +23,10 @@ import java.util.List;
  * an icon with its tooltip, a few « label: value » items, and how many more
  * matched. Every text is localized by the contributor; the card shows it as
  * given.
+ *
+ * @deprecated since 8.0, for removal: use {@link io.meeds.social.search.model.SearchFieldMatches} instead.
  */
+@Deprecated(since = "8.0", forRemoval = true)
 public class SearchFieldMatches {
 
   private String                 icon;
