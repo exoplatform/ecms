@@ -18,7 +18,10 @@ package org.exoplatform.services.wcm.search.model;
 
 /**
  * One matched item of a search result's match line.
+ *
+ * @deprecated since 8.0, for removal: use {@link io.meeds.social.search.model.SearchFieldMatch} instead.
  */
+@Deprecated(since = "8.0", forRemoval = true)
 public class SearchFieldMatch {
 
   private String label;

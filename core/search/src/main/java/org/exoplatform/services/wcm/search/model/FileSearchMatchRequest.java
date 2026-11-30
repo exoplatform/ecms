@@ -29,6 +29,9 @@ import org.exoplatform.services.security.Identity;
  * @param spaceIds the spaces the search is restricted to, empty for all
  * @param limit the number of results the search shows
  * @param locale the user's language, for the labels of what matched
+ *
+ * @deprecated since 8.0, for removal: use {@link io.meeds.social.search.model.SearchMatchRequest} instead.
  */
+@Deprecated(since = "8.0", forRemoval = true)
 public record FileSearchMatchRequest(Identity viewer, String term, List<Long> spaceIds, int limit, Locale locale) {
 }

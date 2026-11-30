@@ -21,8 +21,9 @@ import java.util.List;
 import java.util.Map;
 
 import org.exoplatform.ecms.legacy.search.data.SearchResult;
-import org.exoplatform.services.wcm.search.model.SearchFieldMatches;
 import org.exoplatform.social.metadata.model.MetadataItem;
+
+import io.meeds.social.search.model.SearchFieldMatches;
 
 /**
  * Created by The eXo Platform SAS

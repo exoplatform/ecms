@@ -24,7 +24,10 @@ import java.util.Map;
  *
  * @param fileIds the matching file node identifiers, best first
  * @param matches what matched, per file id; a file may have none
+ *
+ * @deprecated since 8.0, for removal: use {@link io.meeds.social.search.model.SearchMatches} instead.
  */
+@Deprecated(since = "8.0", forRemoval = true)
 public record FileSearchMatches(List<String> fileIds, Map<String, SearchFieldMatches> matches) {
 
   /** The answer of a contributor that found nothing or could not search. */
