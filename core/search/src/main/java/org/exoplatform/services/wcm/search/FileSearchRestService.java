@@ -38,7 +38,6 @@ import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.rest.resource.ResourceContainer;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.wcm.search.connector.FileSearchServiceConnector;
-import org.exoplatform.services.wcm.search.model.FileSearchMatches;
 import org.exoplatform.social.metadata.favorite.FavoriteService;
 import org.exoplatform.social.metadata.tag.TagService;
 import org.exoplatform.social.rest.api.RestUtils;
@@ -49,6 +48,8 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
+
+import io.meeds.social.search.model.SearchMatches;
 
 /**
  * @author Ayoub Zayati
@@ -68,6 +69,25 @@ public class FileSearchRestService implements ResourceContainer {
     this.nodeHierarchyCreator = nodeHierarchyCreator;
   }
 
+  /**
+   * Searches the files the current user can read, most recent first by
+   * default: the keyword, the filters asked (my work, favorites, tags,
+   * spaces) and, when {@code fieldMatches} is set, the files other add-ons
+   * contribute for the keyword, each described by its matches.
+   *
+   * @param query the keyword, may be blank
+   * @param myWork whether only the user's working documents are searched
+   * @param sortField the field to sort on
+   * @param sortDirection the sort direction
+   * @param limit the most results, 20 when not positive
+   * @param favorites whether only the user's favorite files are searched
+   * @param tagNames the tags a result carries
+   * @param spaceIds the spaces a result belongs to
+   * @param fieldMatches whether other add-ons' matches are collected and
+   *          attached to their files
+   * @return the matching files
+   * @throws Exception when the search or the user's private node fails
+   */
   @GET
   @Path("/recent")
   @RolesAllowed("users")
@@ -122,12 +142,12 @@ public class FileSearchRestService implements ResourceContainer {
       recentFilters.add(getNonAdminScopeFilter());
     }
     Locale locale = LocalizationFilter.getCurrentLocale();
-    FileSearchMatches contributions = fileSearchServiceConnector.collectContributions(fieldMatches,
-                                                                                      ConversationState.getCurrent().getIdentity(),
-                                                                                      query,
-                                                                                      spaceIds,
-                                                                                      limit,
-                                                                                      locale);
+    SearchMatches contributions = fileSearchServiceConnector.collectContributions(fieldMatches,
+                                                                                  ConversationState.getCurrent().getIdentity(),
+                                                                                  query,
+                                                                                  spaceIds,
+                                                                                  limit,
+                                                                                  locale);
     if (StringUtils.isNotBlank(query)) {
       query = query.replace("#", " ")
                    .replace("$", " ")
@@ -142,7 +162,7 @@ public class FileSearchRestService implements ResourceContainer {
                                                                                          limit,
                                                                                          sortField,
                                                                                          sortDirection,
-                                                                                         contributions.fileIds(),
+                                                                                         contributions.ids(),
                                                                                          fileSearchServiceConnector.getContributedBoost());
     FileSearchServiceConnector.attachFieldMatches(recentDocuments, contributions);
     return Response.ok(recentDocuments).build();
