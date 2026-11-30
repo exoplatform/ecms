@@ -33,7 +33,10 @@ import org.exoplatform.services.wcm.search.model.FileSearchMatches;
  * A contributor is a Spring {@code @Service} with an explicit bean name,
  * looked up by type when a search runs; it carries no business logic and
  * delegates to its add-on's service layer.
+ *
+ * @deprecated since 8.0, for removal: use {@link io.meeds.social.search.plugin.SearchMatchPlugin} (a social SearchMatchPlugin whose content type is {@code document}) instead.
  */
+@Deprecated(since = "8.0", forRemoval = true)
 public interface FileSearchMatchPlugin {
 
   /**
