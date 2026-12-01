@@ -394,7 +394,10 @@ public class ShareDocumentServiceTest {
     assertEquals("live-link-uuid", sharedActivity.getTemplateParams().get("Shared_id"));
   }
 
-  /** A document outside the trash that the share service could not share keeps nothing. */
+  /**
+   * A document outside the trash that the share service could not share keeps
+   * nothing, though its poster reads it
+   */
   @Test
   public void testADocumentOutsideTheTrashTheShareServiceCouldNotShareKeepsNothing() throws Exception {
     ShareDocumentService service = spy(plainShareDocumentService);
@@ -404,7 +407,9 @@ public class ShareDocumentServiceTest {
     ExtendedSession systemSession = activityFiles("failed-id", "live-id");
     ExoSocialActivity sharedActivity = sharedActivity("1");
     ExtendedNode failedDocument = document("/Users/john/Private/failed.docx");
+    when(failedDocument.getIdentifier()).thenReturn("failed-id");
     when(systemSession.getNodeByIdentifier("failed-id")).thenReturn(failedDocument);
+    conversationReading("john", "failed-id");
     doReturn("").when(service).publishDocumentToSpace(SPACE_GROUP, failedDocument, "", PermissionType.READ, false);
     liveDocumentShared(service, systemSession, "live-id");
 
