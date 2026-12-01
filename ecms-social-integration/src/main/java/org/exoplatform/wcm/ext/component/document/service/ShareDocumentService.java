@@ -544,15 +544,12 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
   }
 
   /**
-   * A document of the trash is shared with no space: the space a shared
-   * activity would have shared it with is kept on it for its restore, which
-   * shares it, as for a post saved in a space. A shortcut stands for its
-   * document, read from the system session, as the activity's files are. The
-   * space is kept only on a document the poster reads in a session of their
-   * own, the document named or a shortcut's target alike, so that the restore
-   * shares a document only with the space of a post whose poster reads it. A
-   * document that cannot keep it is logged, and the activity's other files are
-   * still shared.
+   * Keeps the space a shared activity is shared to on a document of the trash,
+   * so that the document's restore shares it with that space. A shortcut
+   * stands for its target, read from the system session. The space is kept
+   * only when the poster reads the document, or the shortcut's target, in a
+   * session of their own; otherwise nothing is kept. A document that cannot
+   * keep it is logged, and the activity's other files are still shared.
    *
    * @param node a file of the shared activity, or a shortcut to it, read from
    *          the system session
