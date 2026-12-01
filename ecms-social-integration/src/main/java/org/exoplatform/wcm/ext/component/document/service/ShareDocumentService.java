@@ -389,7 +389,10 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
                                                                   PermissionType.READ,
                                                                   false);
           if (StringUtils.isEmpty(targetSpaceFileNodeUUID)) {
-            // Nothing was shared, such as a document in the trash: the activity names the other files only
+            // Nothing was shared, such as a document in the trash: the activity
+            // names the other files only, and a document in the trash keeps
+            // the space for its restore, which shares it.
+            keepSpaceShareForRestore(originalActivityFileNode, targetSpace.getGroupId());
             continue;
           }
           Node targetSpaceFileNode = originalActivityFileNode.getSession().getNodeByUUID(targetSpaceFileNodeUUID);
@@ -535,6 +538,39 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
         node.addMixin(MIX_PRIVILEGEABLE);
       node.setPermission("*:" + memberShip, permissions);
       node.save();
+    }
+  }
+
+  /**
+   * A document of the trash is shared with no space: the space a shared
+   * activity would have shared it with is kept on it for its restore, which
+   * shares it, as for a post saved in a space. A shortcut stands for its
+   * document, read from the system session, as the activity's files are. A
+   * document that cannot keep it is logged, and the activity's other files
+   * are still shared.
+   *
+   * @param node a file of the shared activity, or a shortcut to it, read from
+   *          the system session
+   * @param spaceGroupId the group id of the space the activity is shared to
+   */
+  private void keepSpaceShareForRestore(Node node, String spaceGroupId) {
+    Node document = null;
+    try {
+      document = node.isNodeType(NodetypeConstant.EXO_SYMLINK) ? linkManager.getTarget(node, true) : node;
+      TrashService trashService = WCMCoreUtils.getService(TrashService.class);
+      if (trashService.isInTrash(document)) {
+        trashService.keepSpaceShare(document, spaceGroupId);
+        document.save();
+      }
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.warn("The space {} could not be kept for the restore of a file of a shared activity", spaceGroupId, e);
+      if (document != null) {
+        try {
+          document.getSession().refresh(false);
+        } catch (RepositoryException refreshFailure) {
+          LOG.warn("The session of a file of a shared activity could not be refreshed", refreshFailure);
+        }
+      }
     }
   }
 
