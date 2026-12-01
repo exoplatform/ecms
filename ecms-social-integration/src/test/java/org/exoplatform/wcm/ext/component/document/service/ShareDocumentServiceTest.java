@@ -36,6 +36,7 @@ import static org.mockito.Mockito.when;
 import java.util.HashMap;
 import java.util.Map;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -63,6 +64,7 @@ import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 import org.exoplatform.social.core.activity.model.ActivityStream;
@@ -181,6 +183,7 @@ public class ShareDocumentServiceTest {
 
   @After
   public void tearDown() {
+    ConversationState.setCurrent(null);
     wcmUtils.close();
     activityUtils.close();
     wcmCoreUtils.close();
@@ -262,8 +265,8 @@ public class ShareDocumentServiceTest {
   }
 
   /**
-   * The activity names the live file only, and the document in the trash keeps
-   * the space for its restore, which shares it.
+   * The activity names the live file only, and the document in the trash,
+   * which its poster reads, keeps the space for its restore, which shares it.
    */
   @Test
   public void testAnActivityIsSharedToASpaceWithoutItsDocumentInTheTrash() throws Exception {
@@ -273,10 +276,10 @@ public class ShareDocumentServiceTest {
     doReturn(true).when(service).canRead("john", WORKSPACE, "live-id");
     ExtendedSession systemSession = activityFiles("trashed-id", "live-id");
     ExoSocialActivity sharedActivity = sharedActivity("1");
-    ExtendedNode trashedDocument = document("/Trash/Users/john/old.docx");
-    when(trashService.isInTrash(trashedDocument)).thenReturn(true);
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Users/john/old.docx", "trashed-id");
     when(systemSession.getNodeByIdentifier("trashed-id")).thenReturn(trashedDocument);
     ExtendedNode liveDocument = liveDocumentShared(service, systemSession, "live-id");
+    ExtendedSession posterSession = conversationReading("john", "trashed-id");
 
     service.shareDocumentActivityToSpace(sharedActivity);
 
@@ -288,9 +291,13 @@ public class ShareDocumentServiceTest {
     verify(trashService).keepSpaceShare(trashedDocument, SPACE_GROUP);
     verify(trashedDocument).save();
     verify(trashService, never()).keepSpaceShare(eq(liveDocument), anyString());
+    verify(posterSession).logout();
   }
 
-  /** A shortcut to a document in the trash keeps the space on that document. */
+  /**
+   * A shortcut to a document in the trash, which its poster reads, keeps the
+   * space on that document.
+   */
   @Test
   public void testAShortcutOfASharedActivityKeepsTheSpaceOnItsDocumentInTheTrash() throws Exception {
     ShareDocumentService service = spy(plainShareDocumentService);
@@ -299,20 +306,92 @@ public class ShareDocumentServiceTest {
     doReturn(true).when(service).canRead("john", WORKSPACE, "live-id");
     ExtendedSession systemSession = activityFiles("shortcut-id", "live-id");
     ExoSocialActivity sharedActivity = sharedActivity("1");
-    Node shortcut = mock(Node.class);
-    when(shortcut.isNodeType(NodetypeConstant.EXO_SYMLINK)).thenReturn(true);
-    when(systemSession.getNodeByIdentifier("shortcut-id")).thenReturn(shortcut);
-    doReturn("").when(service).publishDocumentToSpace(SPACE_GROUP, shortcut, "", PermissionType.READ, false);
-    ExtendedNode trashedDocument = document("/Trash/Users/mary/report.docx");
+    ExtendedNode shortcut = shortcut(systemSession, "shortcut-id", service);
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Users/mary/report.docx", "mary-report-id");
     when(linkManager.getTarget(shortcut, true)).thenReturn(trashedDocument);
-    when(trashService.isInTrash(trashedDocument)).thenReturn(true);
     liveDocumentShared(service, systemSession, "live-id");
+    conversationReading("john", "mary-report-id");
 
     service.shareDocumentActivityToSpace(sharedActivity);
 
     verify(trashService).keepSpaceShare(trashedDocument, SPACE_GROUP);
     verify(trashedDocument).save();
     verify(trashService, never()).keepSpaceShare(eq(shortcut), anyString());
+  }
+
+  /**
+   * A document of the trash that its poster cannot read keeps nothing, and the
+   * activity's other files are still shared.
+   */
+  @Test
+  public void testADocumentOfTheTrashItsPosterCannotReadKeepsNothing() throws Exception {
+    ShareDocumentService service = spy(plainShareDocumentService);
+    // john can read both files as the sharer's read check sees them: the poster's own session decides alone
+    doReturn(true).when(service).canRead("john", WORKSPACE, "trashed-id");
+    doReturn(true).when(service).canRead("john", WORKSPACE, "live-id");
+    ExtendedSession systemSession = activityFiles("trashed-id", "live-id");
+    ExoSocialActivity sharedActivity = sharedActivity("1");
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Users/mary/report.docx", "trashed-id");
+    when(systemSession.getNodeByIdentifier("trashed-id")).thenReturn(trashedDocument);
+    liveDocumentShared(service, systemSession, "live-id");
+    ExtendedSession posterSession = conversationReading("john");
+
+    service.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(trashService, never()).keepSpaceShare(any(Node.class), anyString());
+    verify(trashedDocument, never()).save();
+    verify(posterSession).logout();
+    verify(activityManager).updateActivity(sharedActivity);
+    assertEquals("live-link-uuid", sharedActivity.getTemplateParams().get("Shared_id"));
+  }
+
+  /**
+   * A shortcut its poster reads, to a document of the trash its poster cannot
+   * read, keeps nothing.
+   */
+  @Test
+  public void testAShortcutToADocumentOfTheTrashItsPosterCannotReadKeepsNothing() throws Exception {
+    ShareDocumentService service = spy(plainShareDocumentService);
+    // john can read both files as the sharer's read check sees them: the poster's own session decides alone
+    doReturn(true).when(service).canRead("john", WORKSPACE, "shortcut-id");
+    doReturn(true).when(service).canRead("john", WORKSPACE, "live-id");
+    ExtendedSession systemSession = activityFiles("shortcut-id", "live-id");
+    ExoSocialActivity sharedActivity = sharedActivity("1");
+    ExtendedNode shortcut = shortcut(systemSession, "shortcut-id", service);
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Users/mary/report.docx", "mary-report-id");
+    when(linkManager.getTarget(shortcut, true)).thenReturn(trashedDocument);
+    liveDocumentShared(service, systemSession, "live-id");
+    conversationReading("john", "shortcut-id");
+
+    service.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(trashService, never()).keepSpaceShare(any(Node.class), anyString());
+    verify(trashedDocument, never()).save();
+    assertEquals("live-link-uuid", sharedActivity.getTemplateParams().get("Shared_id"));
+  }
+
+  /**
+   * An activity shared in a conversation other than its poster's keeps nothing,
+   * whatever that conversation's user reads.
+   */
+  @Test
+  public void testAnActivitySharedOutsideItsPosterConversationKeepsNothing() throws Exception {
+    ShareDocumentService service = spy(plainShareDocumentService);
+    // john can read both files as the sharer's read check sees them: the conversation decides alone
+    doReturn(true).when(service).canRead("john", WORKSPACE, "trashed-id");
+    doReturn(true).when(service).canRead("john", WORKSPACE, "live-id");
+    ExtendedSession systemSession = activityFiles("trashed-id", "live-id");
+    ExoSocialActivity sharedActivity = sharedActivity("1");
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Users/john/old.docx", "trashed-id");
+    when(systemSession.getNodeByIdentifier("trashed-id")).thenReturn(trashedDocument);
+    liveDocumentShared(service, systemSession, "live-id");
+    conversationReading("mary", "trashed-id");
+
+    service.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(trashService, never()).keepSpaceShare(any(Node.class), anyString());
+    verify(repository, never()).login(anyString());
+    assertEquals("live-link-uuid", sharedActivity.getTemplateParams().get("Shared_id"));
   }
 
   /** A document outside the trash that the share service could not share keeps nothing. */
@@ -348,11 +427,11 @@ public class ShareDocumentServiceTest {
     doReturn(true).when(service).canRead("john", WORKSPACE, "live-id");
     ExtendedSession systemSession = activityFiles("trashed-id", "live-id");
     ExoSocialActivity sharedActivity = sharedActivity("1");
-    ExtendedNode trashedDocument = document("/Trash/Users/john/old.docx");
-    when(trashService.isInTrash(trashedDocument)).thenReturn(true);
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Users/john/old.docx", "trashed-id");
     when(systemSession.getNodeByIdentifier("trashed-id")).thenReturn(trashedDocument);
     doThrow(new RepositoryException("The node is locked")).when(trashService).keepSpaceShare(trashedDocument, SPACE_GROUP);
     liveDocumentShared(service, systemSession, "live-id");
+    conversationReading("john", "trashed-id");
 
     service.shareDocumentActivityToSpace(sharedActivity);
 
@@ -414,12 +493,51 @@ public class ShareDocumentServiceTest {
     return sharedActivity;
   }
 
+  /**
+   * The conversation of the given user, whose session of the workspace reads
+   * the nodes of the given identifiers and is denied the others
+   */
+  private ExtendedSession conversationReading(String username, String... readIds) throws Exception {
+    ConversationState.setCurrent(new ConversationState(new org.exoplatform.services.security.Identity(username)));
+    ExtendedSession session = mock(ExtendedSession.class);
+    when(session.getNodeByIdentifier(anyString())).thenThrow(new AccessDeniedException("Access denied for " + username));
+    for (String readId : readIds) {
+      doReturn(mock(Node.class)).when(session).getNodeByIdentifier(readId);
+    }
+    when(repository.login(WORKSPACE)).thenReturn(session);
+    return session;
+  }
+
+  /** A document of the trash of the given identifier */
+  private ExtendedNode trashedDocument(String path, String id) throws Exception {
+    ExtendedNode document = document(path);
+    when(document.getIdentifier()).thenReturn(id);
+    when(trashService.isInTrash(document)).thenReturn(true);
+    return document;
+  }
+
+  /**
+   * A shortcut of the given identifier, read from the system session, that the
+   * share service shares to no space
+   */
+  private ExtendedNode shortcut(ExtendedSession systemSession, String id, ShareDocumentService service) throws Exception {
+    ExtendedNode shortcut = document("/Users/john/Private/report.docx");
+    when(shortcut.getIdentifier()).thenReturn(id);
+    when(shortcut.isNodeType(NodetypeConstant.EXO_SYMLINK)).thenReturn(true);
+    when(systemSession.getNodeByIdentifier(id)).thenReturn(shortcut);
+    doReturn("").when(service).publishDocumentToSpace(SPACE_GROUP, shortcut, "", PermissionType.READ, false);
+    return shortcut;
+  }
+
   private ExtendedNode document(String path) throws Exception {
     ExtendedNode document = mock(ExtendedNode.class);
     when(document.getPath()).thenReturn(path);
     when(document.getACL()).thenReturn(new AccessControlList());
     Session session = mock(Session.class);
     when(document.getSession()).thenReturn(session);
+    Workspace workspace = mock(Workspace.class);
+    when(workspace.getName()).thenReturn(WORKSPACE);
+    when(session.getWorkspace()).thenReturn(workspace);
     return document;
   }
 
