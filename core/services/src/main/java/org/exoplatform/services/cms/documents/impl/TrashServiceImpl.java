@@ -395,9 +395,9 @@ public class TrashServiceImpl implements TrashService {
       nodes.add(((ExtendedNode) restored).getIdentifier());
     }
     String path = restored.getPath();
-    // The path is spliced as it is but for a quote: the engine reads its
-    // names as they are, a '%' or a '_' included, and what it finds is still
-    // kept only when the restored node holds it.
+    // The path is spliced as it is but for a quote: the engine reads a name
+    // that is exactly '%' as any name, so what the statement finds is kept
+    // only when the restored node holds it.
     String statement = "SELECT * FROM " + EXO_RESTORE_ACCESS + " WHERE jcr:path LIKE '" + path.replace("'", "''") + "/%'";
     Query query = session.getWorkspace().getQueryManager().createQuery(statement, Query.SQL);
     for (NodeIterator iterator = query.execute().getNodes(); iterator.hasNext();) {

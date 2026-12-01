@@ -3,7 +3,7 @@ package org.exoplatform.services.ecm.dms.documents;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -561,27 +561,27 @@ public class TestTrashService extends BaseWCMTestCase {
 
   /**
    * A restored folder, and the document it holds, are given the read access
-   * and the space shares they kept, then forget them; a node outside the
-   * folder, whose path the statement's matches once the escape character of
-   * the folder's name is read as a wildcard, keeps its own.
+   * and the space shares they kept, then forget them. The folder is named
+   * '%', which the engine reads in the statement's path as any name: the
+   * statement also finds the node outside the folder, which keeps its own.
    */
   public void testARestoredFolderAndWhatItHoldsAreGivenTheAccessTheyKept() throws Exception {
     Node trashNode = addNewNode("Trash");
     Node testNode = addClosedFolder("TestNode");
     // A folder that is not referenceable is found by its identifier
-    Node folder = testNode.addNode("fol%er", "nt:folder");
+    Node folder = testNode.addNode("%", "nt:folder");
     Node document = addVersionedFile(folder, "document");
     Node outside = addVersionedFile(testNode.addNode("folder", "nt:folder"), "outside");
     session.save();
     trashService.keepReadAccess(outside, "mary");
-    session.move(folder.getPath(), trashNode.getPath() + "/fol%er");
+    session.move(folder.getPath(), trashNode.getPath() + "/%");
     session.save();
-    Node trashedFolder = trashNode.getNode("fol%er");
+    Node trashedFolder = trashNode.getNode("%");
     trashService.keepReadAccess(trashedFolder, "*:/spaces/readers");
     trashService.keepSpaceShare(trashedFolder, "/spaces/shared");
     trashService.keepReadAccess(trashedFolder.getNode("document"), "mary");
     session.save();
-    session.move(trashedFolder.getPath(), testNode.getPath() + "/fol%er");
+    session.move(trashedFolder.getPath(), testNode.getPath() + "/%");
     session.save();
     IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
     container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
@@ -590,7 +590,7 @@ public class TestTrashService extends BaseWCMTestCase {
     } finally {
       container.unregisterComponent(IShareDocumentService.class);
     }
-    String folderPath = testNode.getPath() + "/fol%er";
+    String folderPath = testNode.getPath() + "/%";
     Session saved = repository.getSystemSession(COLLABORATION_WS);
     try {
       Node savedFolder = (Node) saved.getItem(folderPath);
@@ -807,40 +807,83 @@ public class TestTrashService extends BaseWCMTestCase {
 
   /**
    * A node whose kept access cannot all be given keeps what it kept, and the
-   * nodes after it are still given theirs.
+   * nodes after it are still given theirs. The restored folder fails as the
+   * repository makes it fail: below a versioned folder that is checked in, a
+   * node takes no change of its mixins, while the versioned document it holds
+   * is checked out on its own.
    */
   public void testANodeThatCannotBeGivenItsAccessKeepsItAndTheOthersAreGivenTheirs() throws Exception {
     Node testNode = addClosedFolder("TestNode");
+    testNode.addMixin("mix:versionable");
     Node folder = testNode.addNode("folder", "nt:folder");
     folder.addMixin(MIX_REFERENCEABLE);
+    // Privilegeable already: it is given the read, then fails to forget what
+    // it kept, and the read it was given is not saved with the others.
+    folder.addMixin("exo:privilegeable");
     Node document = addVersionedFile(folder, "document");
-    trashService.keepSpaceShare(folder, "/spaces/shared");
+    trashService.keepReadAccess(folder, "john");
     trashService.keepReadAccess(document, "mary");
     session.save();
-    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
-    doThrow(new IllegalStateException("share failure")).when(shareDocumentService)
-                                                       .publishDocumentToSpace(eq("/spaces/shared"),
-                                                                               argThat(node -> true),
-                                                                               eq(""),
-                                                                               eq(PermissionType.READ),
-                                                                               eq(false));
-    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
-    try {
-      trashService.giveKeptAccess(COLLABORATION_WS, folder.getUUID());
-    } finally {
-      container.unregisterComponent(IShareDocumentService.class);
-    }
+    testNode.checkin();
+
+    trashService.giveKeptAccess(COLLABORATION_WS, folder.getUUID());
+
     Session saved = repository.getSystemSession(COLLABORATION_WS);
     try {
       Node savedFolder = (Node) saved.getItem(folder.getPath());
       Node savedDocument = savedFolder.getNode("document");
-      assertEquals(List.of("/spaces/shared"), readValues(savedFolder, TrashService.RESTORE_SPACES));
+      assertEquals(List.of("john"), readValues(savedFolder, TrashService.RESTORE_READERS));
+      assertFalse(reads(savedFolder, "john"));
       assertTrue(reads(savedDocument, "mary"));
       assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
     } finally {
       saved.logout();
     }
 
+    session.refresh(false);
+    testNode.checkout();
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * A space share the share service cannot make is not kept: the service logs
+   * its failure and returns no link, as it does for any failure, and the
+   * restored document forgets the space all the same.
+   */
+  public void testASpaceShareTheShareServiceCannotMakeIsNotKept() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    trashService.keepSpaceShare(document, "/spaces/shared");
+    session.save();
+    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
+    doReturn("").when(shareDocumentService)
+                .publishDocumentToSpace(eq("/spaces/shared"),
+                                        argThat(node -> true),
+                                        eq(""),
+                                        eq(PermissionType.READ),
+                                        eq(false));
+    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
+    try {
+      trashService.giveKeptAccess(COLLABORATION_WS, document.getUUID());
+    } finally {
+      container.unregisterComponent(IShareDocumentService.class);
+    }
+    verify(shareDocumentService).publishDocumentToSpace(eq("/spaces/shared"),
+                                                        argThat(node -> true),
+                                                        eq(""),
+                                                        eq(PermissionType.READ),
+                                                        eq(false));
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedDocument = (Node) saved.getItem(document.getPath());
+      assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+      assertFalse(savedDocument.hasProperty(TrashService.RESTORE_SPACES));
+    } finally {
+      saved.logout();
+    }
+
+    session.refresh(false);
     testNode.remove();
     session.save();
   }
