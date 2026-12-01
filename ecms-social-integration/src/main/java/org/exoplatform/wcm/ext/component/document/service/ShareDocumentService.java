@@ -22,6 +22,7 @@ import java.util.Calendar;
 import java.util.HashMap;
 import java.util.Map;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
@@ -47,6 +48,7 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
@@ -390,9 +392,9 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
                                                                   false);
           if (StringUtils.isEmpty(targetSpaceFileNodeUUID)) {
             // Nothing was shared, such as a document in the trash: the activity
-            // names the other files only, and a document in the trash keeps
-            // the space for its restore, which shares it.
-            keepSpaceShareForRestore(originalActivityFileNode, targetSpace.getGroupId());
+            // names the other files only, and a document in the trash that the
+            // poster reads keeps the space for its restore, which shares it.
+            keepSpaceShareForRestore(originalActivityFileNode, targetSpace.getGroupId(), posterUsername);
             continue;
           }
           Node targetSpaceFileNode = originalActivityFileNode.getSession().getNodeByUUID(targetSpaceFileNodeUUID);
@@ -545,20 +547,24 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
    * A document of the trash is shared with no space: the space a shared
    * activity would have shared it with is kept on it for its restore, which
    * shares it, as for a post saved in a space. A shortcut stands for its
-   * document, read from the system session, as the activity's files are. A
-   * document that cannot keep it is logged, and the activity's other files
-   * are still shared.
+   * document, read from the system session, as the activity's files are. The
+   * space is kept only on a document the poster reads in a session of their
+   * own, the document named or a shortcut's target alike, so that the restore
+   * shares a document only with the space of a post whose poster reads it. A
+   * document that cannot keep it is logged, and the activity's other files are
+   * still shared.
    *
    * @param node a file of the shared activity, or a shortcut to it, read from
    *          the system session
    * @param spaceGroupId the group id of the space the activity is shared to
+   * @param posterUsername the user sharing the activity
    */
-  private void keepSpaceShareForRestore(Node node, String spaceGroupId) {
+  private void keepSpaceShareForRestore(Node node, String spaceGroupId, String posterUsername) {
     Node document = null;
     try {
       document = node.isNodeType(NodetypeConstant.EXO_SYMLINK) ? linkManager.getTarget(node, true) : node;
       TrashService trashService = WCMCoreUtils.getService(TrashService.class);
-      if (trashService.isInTrash(document)) {
+      if (trashService.isInTrash(document) && isReadByPoster(document, posterUsername)) {
         trashService.keepSpaceShare(document, spaceGroupId);
         document.save();
       }
@@ -571,6 +577,35 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
           LOG.warn("The session of a file of a shared activity could not be refreshed", refreshFailure);
         }
       }
+    }
+  }
+
+  /**
+   * Whether the poster of a shared activity reads the document in a session of
+   * their own: the session of the current conversation, the poster's while the
+   * activity is shared on their request. A share run in any other conversation,
+   * or in none, reads nothing.
+   *
+   * @param document the document, read from the system session
+   * @param posterUsername the user sharing the activity
+   */
+  private boolean isReadByPoster(Node document, String posterUsername) throws RepositoryException {
+    ConversationState conversation = ConversationState.getCurrent();
+    if (conversation == null || conversation.getIdentity() == null
+        || !StringUtils.equals(posterUsername, conversation.getIdentity().getUserId())) {
+      LOG.debug("The document {} is not read as the poster of the shared activity: no space is kept on it",
+                document.getPath());
+      return false;
+    }
+    Session posterSession = repoService.getCurrentRepository().login(document.getSession().getWorkspace().getName());
+    try {
+      ((ExtendedSession) posterSession).getNodeByIdentifier(((ExtendedNode) document).getIdentifier());
+      return true;
+    } catch (AccessDeniedException e) {
+      LOG.debug("The poster of the shared activity cannot read the document {}: no space is kept on it", document.getPath());
+      return false;
+    } finally {
+      posterSession.logout();
     }
   }
 
