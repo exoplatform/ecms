@@ -27,6 +27,7 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -52,6 +53,7 @@ import javax.ws.rs.core.UriInfo;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.InOrder;
 import org.slf4j.LoggerFactory;
 
 import org.exoplatform.common.http.HTTPStatus;
@@ -108,6 +110,8 @@ public class WebDavServiceImplArrivalTest {
   private Session             writingSession;
 
   private ExtendedSession     systemSession;
+
+  private ExtendedNode        restoredDocument;
 
   private ExtendedNode        folder;
 
@@ -840,7 +844,10 @@ public class WebDavServiceImplArrivalTest {
     when(guard.getDocumentSpace(document)).thenReturn(space);
     ExtendedNode stored = mock(ExtendedNode.class);
     when(stored.getIdentifier()).thenReturn("document1");
+    when(stored.getSession()).thenReturn(systemSession);
     when(systemSession.getItem(DESTINATION_PATH)).thenReturn(stored);
+    restoredDocument = mock(ExtendedNode.class);
+    when(systemSession.getNodeByIdentifier("document1")).thenReturn(restoredDocument);
     return stored;
   }
 
