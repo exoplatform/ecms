@@ -23,10 +23,12 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.GregorianCalendar;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 
 import javax.jcr.Item;
 import javax.jcr.NoSuchWorkspaceException;
@@ -94,7 +96,17 @@ import org.exoplatform.services.rest.ext.webdav.method.UNLOCK;
 import org.exoplatform.services.rest.ext.webdav.method.VERSIONCONTROL;
 import org.exoplatform.services.rest.impl.MultivaluedMapImpl;
 import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.ecm.utils.permission.PermissionUtil;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
+import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.webdav.Depth;
+import org.exoplatform.services.jcr.webdav.PreconditionException;
+import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
@@ -119,6 +131,18 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   private static final String       EXO_PREFIX                      = "exo";
 
   private static final String       EXO_NAMESPACE_HOST              = "exoplatform.com";
+
+  private static final String       EXO_SYMLINK                     = "exo:symlink";
+
+  private static final String       INFINITY_DEPTH                  = "infinity";
+
+  private static final String       ADDITION_REFUSED                = "Adding documents to the destination folder is not allowed";
+
+  private static final String       ARRIVAL_FAILED                  =
+                                                   "The document could not be given the access of the space it was added to";
+
+  private static final String       DESTINATION_UNREADABLE          =
+                                                           "The destination could not be read before adding to it";
 
   /**
    * Logger.
@@ -333,15 +357,40 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (realDestinationHeader != null) {
       destinationHeader = realDestinationHeader;
     }
-    return super.copy(repoName,
-                      repoPath,
-                      destinationHeader,
-                      lockTokenHeader,
-                      ifHeader,
-                      depthHeader,
-                      overwriteHeader,
-                      uriInfo,
-                      body);
+    WebDavDestination destination = getDestination(repoName, repoPath, destinationHeader, depthHeader, uriInfo, false);
+    Response additionRefusal = denyAdditionIfNeeded(repoName, destination, lockTokenHeader, ifHeader, false);
+    if (additionRefusal != null) {
+      return additionRefusal;
+    }
+    Set<String> siblingsBefore = getSiblingsBeforeArrival(path(repoPath), destination);
+    if (siblingsBefore == null) {
+      return Response.serverError().entity(DESTINATION_UNREADABLE).build();
+    }
+    Response response = copyThroughJcr(repoName,
+                                       repoPath,
+                                       destinationHeader,
+                                       lockTokenHeader,
+                                       ifHeader,
+                                       depthHeader,
+                                       overwriteHeader,
+                                       uriInfo,
+                                       body);
+    return arriveIfNeeded(response, path(repoPath), destination, siblingsBefore, true);
+  }
+
+  /**
+   * Copies through jcr's WebDAV
+   */
+  protected Response copyThroughJcr(String repoName,
+                                    String repoPath,
+                                    String destinationHeader,
+                                    String lockTokenHeader,
+                                    String ifHeader,
+                                    String depthHeader,
+                                    String overwriteHeader,
+                                    UriInfo uriInfo,
+                                    HierarchicalProperty body) {
+    return super.copy(repoName, repoPath, destinationHeader, lockTokenHeader, ifHeader, depthHeader, overwriteHeader, uriInfo, body);
   }
 
   @GET
@@ -943,38 +992,95 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       }
       return Response.serverError().build();
     }
-    Response response = super.move(repoName,
-                                   repoPath,
-                                   destHeader,
-                                   lockTokenHeader,
-                                   ifHeader,
-                                   depthHeader,
-                                   overwriteHeader,
-                                   uriInfo,
-                                   body);
+    WebDavDestination destination = getDestination(repoName, repoPath, destHeader, depthHeader, uriInfo, true);
+    Response additionRefusal = denyAdditionIfNeeded(repoName, destination, lockTokenHeader, ifHeader, true);
+    if (additionRefusal != null) {
+      return additionRefusal;
+    }
+    String movedId = getIdentifier(repoPath);
+    boolean otherWorkspace = destination != null && !destination.workspace().equals(workspaceName(repoPath));
+    Set<String> siblingsBefore = otherWorkspace ? readSiblingIds(destination) : null;
+    if (otherWorkspace && siblingsBefore == null) {
+      return Response.serverError().entity(DESTINATION_UNREADABLE).build();
+    }
+    Response response = moveThroughJcr(repoName,
+                                       repoPath,
+                                       destHeader,
+                                       lockTokenHeader,
+                                       ifHeader,
+                                       depthHeader,
+                                       overwriteHeader,
+                                       uriInfo,
+                                       body);
 
     if (response.getStatus() == HTTPStatus.CREATED) {
-      updateProperties(destinationHeader, repoName);
+      updateProperties(movedId, workspaceName(repoPath), destination, otherWorkspace, siblingsBefore);
+    }
+    if (otherWorkspace && mayHaveCopied(response, depthHeader)) {
+      // jcr copies the node to the other workspace, over an existing file too: no move listener sees it arrive
+      response = arriveIfNeeded(response, path(repoPath), destination, siblingsBefore, false);
     }
     markTempFilesToHidden(repoPath);
     return response;
   }
 
   /**
-   * update exo:name, exo:title and jcr:mimeType when rename a node
-   * 
-   * @param destinationHeader
-   * @param repoName
+   * Moves through jcr's WebDAV
    */
-  private void updateProperties(String destinationHeader, String repoName) {
+  protected Response moveThroughJcr(String repoName,
+                                    String repoPath,
+                                    String destinationHeader,
+                                    String lockTokenHeader,
+                                    String ifHeader,
+                                    String depthHeader,
+                                    String overwriteHeader,
+                                    UriInfo uriInfo,
+                                    HierarchicalProperty body) {
+    return super.move(repoName, repoPath, destinationHeader, lockTokenHeader, ifHeader, depthHeader, overwriteHeader, uriInfo, body);
+  }
+
+  /**
+   * Updates exo:name, exo:title and jcr:mimeType of a moved node, through a
+   * system session for the mover, who chose them: the move is committed, and
+   * the arrival in a space's drive that follows it may already have removed
+   * the mover's own entry from the node. A link's target did not move, and is
+   * written as the user may write it.
+   *
+   * @param movedId the moved node's id, read before the move: a move within a
+   *          workspace keeps it, while the destination path may name a
+   *          same-name sibling
+   * @param workspace the moved node's workspace
+   * @param destination where the move added the node
+   * @param otherWorkspace true for a move to another workspace, which jcr runs
+   *          as a copy giving the node a new id
+   * @param siblingsBefore for a move to another workspace, the ids of the
+   *          destination's nodes of its name before the move, which a move
+   *          refused when they could not be read never reaches
+   */
+  private void updateProperties(String movedId,
+                                String workspace,
+                                WebDavDestination destination,
+                                boolean otherWorkspace,
+                                Set<String> siblingsBefore) {
+    if (!otherWorkspace && movedId == null) {
+      LOG.warn("Moved node not identified before its move: its name and title are left as they are");
+      return;
+    }
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
     try {
-      URI dest = buildURI(destinationHeader);
-      String destPath = dest.getPath();
-      destPath = destPath.substring(0, destPath.lastIndexOf("/") + 1) + Utils.cleanName(LinkUtils.getItemName(destPath));
-      int repoIndex = destPath.indexOf(repoName);
-      destPath = normalizePath(repoIndex == -1 ? destPath : destPath.substring(repoIndex + repoName.length() + 1));
-      String destNodePath = path(destPath);
-      Node destNode = (Node) nodeFinder.getItem(workspaceName(destPath), path(normalizePath(destNodePath)), true);
+      Node destNode;
+      if (otherWorkspace) {
+        workspace = destination.workspace();
+        destNode = getAddedNode(systemProvider.getSession(workspace, repositoryService.getCurrentRepository()),
+                                destination,
+                                siblingsBefore);
+      } else {
+        destNode = ((ExtendedSession) systemProvider.getSession(workspace, repositoryService.getCurrentRepository()))
+                                                                                                                    .getNodeByIdentifier(movedId);
+      }
+      if (destNode.isNodeType(EXO_SYMLINK)) {
+        destNode = (Node) nodeFinder.getItem(workspace, destNode.getPath(), true);
+      }
       String nodeName = destNode.getName();
       destNode.setProperty("exo:name", Text.escapeIllegalJcrChars(Utils.cleanName(nodeName)));
       destNode.setProperty("exo:title", Utils.cleanDocumentTitle(nodeName));
@@ -992,8 +1098,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       destNode.save();     
     } catch (Exception e) {
       if (LOG.isWarnEnabled()) {
-        LOG.warn("Cannot change property of destNode" + destinationHeader, e);
+        LOG.warn("Cannot change property of moved node " + movedId, e);
       }
+    } finally {
+      systemProvider.close();
     }
   }
 
@@ -1172,37 +1280,58 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
 
   /**
    * Restores the checked-out version, keeping the document's current access
-   * list when its space's "Limit Access Management" setting refuses the
-   * current user, or when its space keeps its documents inside: the restored
-   * version must not give back an access the user may not set, or an entry
-   * outside the space.
+   * list for every document of a space: a version keeps the list the document
+   * held when it was taken, which may name its creator or lack the entries its
+   * space gave it since. Outside a space, the version's list comes back but
+   * when the guard refuses the current user, which cannot happen there today.
+   * A list that cannot be put back fails the request and is recorded for the
+   * retry.
    */
   private Response uncheckoutKeepingAccessList(String repoName, String repoPath, String lockTokenHeader, String ifHeader) {
     SessionProvider systemSessionProvider = SessionProvider.createSystemProvider();
     try {
       Node storedNode;
+      String nodeId;
+      String drive;
+      boolean refused;
       Map<String, List<String>> accessList;
       try {
         Node node = (Node) nodeFinder.getItem(workspaceName(repoPath), path(repoPath), true);
-        if (getDocumentSpaceGuard().getAccessListChangeRefusal(node, getCurrentUser(), null) == null) {
+        refused = getDocumentSpaceGuard().getAccessListChangeRefusal(node, getCurrentUser(), null) != null;
+        Space space = getDocumentSpaceGuard().getDocumentSpace(node);
+        if (!refused && space == null) {
           return restoreCheckedOutVersion(repoName, repoPath, lockTokenHeader, ifHeader);
         }
+        drive = space == null ? null : getDocumentSpaceGuard().getDriveRoot(space);
         Session systemSession = systemSessionProvider.getSession(workspaceName(repoPath), repositoryService.getCurrentRepository());
         storedNode = (Node) systemSession.getItem(path(repoPath));
+        nodeId = ((ExtendedNode) storedNode).getIdentifier();
         accessList = getDocumentSpaceGuard().getAccessList(storedNode);
       } catch (PathNotFoundException e) {
         return restoreCheckedOutVersion(repoName, repoPath, lockTokenHeader, ifHeader);
       } catch (Exception e) {
-        LOG.warn("Version restore refused on {}: the document's access list could not be read", repoPath, e);
+        LOG.warn("Version restore refused on {}: the document, its space or its access list could not be read", repoPath, e);
         return Response.status(HTTPStatus.FORBIDDEN).build();
       }
       Response response = restoreCheckedOutVersion(repoName, repoPath, lockTokenHeader, ifHeader);
+      // read before the put-back: a failed save leaves its pending changes readable in the session
+      Map<String, List<String>> broughtBack = null;
       try {
         storedNode.refresh(false);
+        broughtBack = readAccessList(storedNode);
         getDocumentSpaceGuard().restoreAccessList(storedNode, accessList);
       } catch (Exception e) {
-        // the version is restored: its access list is not the one the user may set
-        LOG.error("Version of {} restored, but its access list could not be put back", repoPath, e);
+        // the version is restored with its own access list, which the retry replaces
+        if (refused) {
+          LOG.error("Version of {} restored, but its access list could not be put back", repoPath, e);
+        } else {
+          LOG.error("Version of document {} restored, but its access list could not be put back", nodeId, e);
+        }
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.versionRestore(nodeId,
+                                                                               workspaceName(repoPath),
+                                                                               drive,
+                                                                               accessList,
+                                                                               broughtBack));
         return Response.serverError().build();
       }
       return response;
@@ -1244,6 +1373,356 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
 
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
     return DocumentSpaceGuard.getInstance();
+  }
+
+  protected DocumentArrival getDocumentArrival() {
+    return DocumentArrival.getInstance();
+  }
+
+  protected ArrivalFailureRecorder getArrivalFailureRecorder() {
+    return ArrivalFailureRecorder.getInstance();
+  }
+
+  /**
+   * Reads where a COPY or a MOVE adds its node, parsing the Destination and
+   * Depth headers as jcr's WebDAV does: the path after the repository's name,
+   * then its workspace and its path; a Depth header missing or reading
+   * "infinity" in any case means infinity, a number its value. A MOVE, and a
+   * COPY of depth infinity, add the destination node to its parent; a COPY of
+   * depth 0 creates, under the destination itself, an empty folder named
+   * after the source. The depth is compared as jcr's copy compares it, its
+   * text against "infinity" then its value against 0, never its value against
+   * infinity's.
+   *
+   * @return where the node is added, or null when jcr answers without adding:
+   *         a Destination it cannot read or on another host, a Depth its class
+   *         refuses, or another depth for a COPY
+   */
+  WebDavDestination getDestination(String repoName,
+                                   String repoPath,
+                                   String destinationHeader,
+                                   String depthHeader,
+                                   UriInfo uriInfo,
+                                   boolean move) {
+    try {
+      URI destination = buildURI(destinationHeader);
+      if (destination.getHost() != null && !destination.getHost().equals(uriInfo.getBaseUri().getHost())) {
+        return null;
+      }
+      String destinationPath = destination.getPath();
+      int repoIndex = destinationPath.indexOf(repoName);
+      destinationPath = normalizePath(repoIndex == -1 ? destinationPath
+                                                      : destinationPath.substring(repoIndex + repoName.length() + 1));
+      String workspace = workspaceName(destinationPath);
+      String nodePath = path(destinationPath, false);
+      Depth depth = new Depth(depthHeader);
+      if (move || depth.getStringValue().equalsIgnoreCase(INFINITY_DEPTH)) {
+        return new WebDavDestination(workspace, nodePath, parentPath(nodePath), true);
+      } else if (depth.getIntValue() == 0) {
+        String sourceName = StringUtils.substringBefore(StringUtils.substringAfterLast(path(normalizePath(repoPath)), "/"), "[");
+        return new WebDavDestination(workspace, nodePath + "/" + sourceName, nodePath, false);
+      } else {
+        return null;
+      }
+    } catch (PreconditionException | URISyntaxException | RuntimeException e) {
+      LOG.debug("Destination {} with depth {} left to the repository", destinationHeader, depthHeader, e);
+      return null;
+    }
+  }
+
+  /**
+   * Refuses, before anything is written, a COPY or a MOVE adding a node to a
+   * folder where the user may add nodes but not set properties: the
+   * repository checks only add_node there, while every other addition, and
+   * the name and title the move writes, need set_property too. The folder is
+   * read through the session jcr's WebDAV writes with. A missing folder is
+   * left to the repository, which answers 409; any other failure to read it
+   * refuses. The refusal is answered as the repository answers a missing
+   * add_node: 403 for a COPY, 500 for a MOVE.
+   *
+   * @return the refusal, or null to go on
+   */
+  private Response denyAdditionIfNeeded(String repoName,
+                                        WebDavDestination destination,
+                                        String lockTokenHeader,
+                                        String ifHeader,
+                                        boolean move) {
+    if (destination == null) {
+      return null;
+    }
+    try {
+      Session session = getWritingSession(repoName, destination.workspace(), lockTokens(lockTokenHeader, ifHeader));
+      Node folder = (Node) session.getItem(destination.folderPath());
+      if (PermissionUtil.canAddNode(folder) && PermissionUtil.canSetProperty(folder)) {
+        return null;
+      }
+    } catch (PathNotFoundException e) {
+      return null;
+    } catch (Exception e) {
+      LOG.warn("Addition to {} refused: the destination folder could not be read", destination.folderPath(), e);
+    }
+    return Response.status(move ? HTTPStatus.INTERNAL_ERROR : HTTPStatus.FORBIDDEN).entity(ADDITION_REFUSED).build();
+  }
+
+  /**
+   * @return the session jcr's WebDAV writes a COPY or a MOVE with
+   */
+  protected Session getWritingSession(String repoName, String workspace, List<String> lockTokens) throws Exception {
+    return session(getRepositoryName(repoName), workspace, lockTokens);
+  }
+
+  /**
+   * Runs the arrival on a copy that lands in a space's drive from outside it:
+   * the copy keeps its source's access lists and owner. When the arrival fails
+   * on any node, the request fails: a copy made onto a free name is deleted,
+   * through a system session; one made over an existing file, which the
+   * Overwrite step already removed for good, is kept, its failed nodes logged
+   * and recorded for the retry. A copy outside every space drive, or one
+   * whose source lies in its drive, by their paths, never arrives and is not
+   * read. One in a space drive whose arrival
+   * cannot be decided, its read or its space's failing, is handled as when
+   * its arrival fails: deleted when made onto a free name, else recorded with
+   * that drive; a copy that cannot be identified is only logged, never deleted
+   * by its path, which may name another node. A copy whose destination's
+   * nodes of its name cannot be read before it is refused before anything is
+   * written. One window remains: another request writing onto the copy's name
+   * with Overwrite between the copy's commit and its lookup replaces the copy,
+   * and its node is then taken for the copy: it takes the arrival, and
+   * is deleted when the arrival fails or cannot be decided after a 201. It is
+   * accepted because it needs two concurrent writes onto one name inside that
+   * interval, and jcr gives no marker that tells the two nodes apart. A MOVE
+   * to another workspace, which jcr runs as a copy then a removal of the
+   * source, takes the same arrival on the answers jcr can give after its copy
+   * ({@link #mayHaveCopied}), its node never deleted: when jcr refuses the
+   * removal after its copy committed, the node it left takes the arrival, and
+   * jcr's answer is kept. On that refusal a second
+   * window remains: when jcr refused at the copy itself and one other request
+   * writes onto that name in the meantime, that request's node is taken for
+   * the node left; it needs a move to another workspace of depth infinity
+   * that jcr refuses with 409, 423 or 500 before its copy (a name the
+   * destination folder already holds without Overwrite among them), and one
+   * concurrent write onto that name.
+   */
+  private Response arriveIfNeeded(Response response,
+                                  String sourcePath,
+                                  WebDavDestination destination,
+                                  Set<String> siblingsBefore,
+                                  boolean byCopy) {
+    boolean succeeded = response.getStatus() == HTTPStatus.CREATED || response.getStatus() == HTTPStatus.NO_CONTENT;
+    boolean deletable = byCopy && response.getStatus() == HTTPStatus.CREATED;
+    if (destination == null || !destination.copiesTheSubtree() || (byCopy && !succeeded)) {
+      return response;
+    }
+    Response failed = succeeded ? Response.serverError().entity(ARRIVAL_FAILED).build() : response;
+    String drive = getDocumentSpaceGuard().getDriveRootOf(destination.nodePath());
+    if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+      return response;
+    }
+    DocumentArrival arrival = getDocumentArrival();
+    String copyId = null;
+    String folderId = null;
+    Space space;
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = systemProvider.getSession(destination.workspace(), repositoryService.getCurrentRepository());
+      Node copy = getAddedNode(session, destination, siblingsBefore);
+      copyId = ((ExtendedNode) copy).getIdentifier();
+      folderId = ((ExtendedNode) copy.getParent()).getIdentifier();
+      space = arrival.getArrivalSpace(sourcePath, copy.getParent());
+      if (space == null) {
+        return response;
+      }
+    } catch (Exception e) {
+      if (!succeeded && e instanceof PathNotFoundException) {
+        // the refused move left nothing at its destination
+        return response;
+      }
+      LOG.error("Node added at {}: whether it arrives in a space could not be read", destination.nodePath(), e);
+      if (copyId == null) {
+        LOG.error("Node added at {} not identified: any node there keeps its access lists", destination.nodePath());
+      } else if (deletable) {
+        deleteUndecidedCopy(destination, drive, copyId, folderId);
+      } else {
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, destination.workspace(), drive, folderId, null));
+      }
+      return failed;
+    } finally {
+      systemProvider.close();
+    }
+    ArrivalOutcome outcome = arrival.arrive(destination.workspace(), copyId, space);
+    if (outcome.isComplete()) {
+      return response;
+    }
+    if (deletable) {
+      deleteCopy(destination.workspace(), copyId, folderId, space, outcome);
+    } else {
+      LOG.error("Node {} kept, over the file it replaced or moved from another workspace, though its arrival failed on nodes {}",
+                copyId,
+                outcome.getFailedNodeIds());
+    }
+    return failed;
+  }
+
+  private void deleteCopy(String workspace, String copyId, String folderId, Space space, ArrivalOutcome outcome) {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      ExtendedSession session = (ExtendedSession) systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
+      session.getNodeByIdentifier(copyId).remove();
+      session.save();
+      LOG.error("Copy {} deleted after its arrival failed on nodes {}, undoing {} creator entry removals",
+                copyId,
+                outcome.getFailedNodeIds(),
+                outcome.getRemovals());
+    } catch (Exception e) {
+      LOG.error("Copy {} could not be deleted after its arrival failed on nodes {}: it keeps what the arrival left",
+                copyId,
+                outcome.getFailedNodeIds(),
+                e);
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId,
+                                                                      workspace,
+                                                                      getDocumentSpaceGuard().getDriveRoot(space),
+                                                                      folderId,
+                                                                      null));
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  private void deleteUndecidedCopy(WebDavDestination destination, String drive, String copyId, String folderId) {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      ExtendedSession session = (ExtendedSession) systemProvider.getSession(destination.workspace(),
+                                                                            repositoryService.getCurrentRepository());
+      session.getNodeByIdentifier(copyId).remove();
+      session.save();
+      LOG.error("Copy {} deleted: whether it arrives in a space could not be read", copyId);
+    } catch (Exception e) {
+      LOG.error("Copy {} could not be deleted: it keeps its source's access lists", copyId, e);
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, destination.workspace(), drive, folderId, null));
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  private Map<String, List<String>> readAccessList(Node node) {
+    try {
+      return getDocumentSpaceGuard().getAccessList(node);
+    } catch (Exception e) {
+      LOG.debug("Access list of {} not readable after its failed put-back", node, e);
+      return null;
+    }
+  }
+
+  /**
+   * Reads, through a system session, the ids of the destination folder's
+   * children of the copy's name, before a copy that may arrive in a space's
+   * drive: the copy is then the one node of that name the folder did not hold.
+   *
+   * @return the ids, empty when no arrival is possible or nothing of that name
+   *         is there, null when they cannot be read
+   */
+  private Set<String> getSiblingsBeforeArrival(String sourcePath, WebDavDestination destination) {
+    if (destination == null || !destination.copiesTheSubtree()) {
+      return Set.of();
+    }
+    String drive = getDocumentSpaceGuard().getDriveRootOf(destination.nodePath());
+    if (drive == null || sourcePath.equals(drive) || sourcePath.startsWith(drive + "/")) {
+      return Set.of();
+    }
+    return readSiblingIds(destination);
+  }
+
+  /**
+   * @return the ids of the destination folder's children of the added node's
+   *         name, read through a system session; empty for a missing folder,
+   *         null when they cannot be read
+   */
+  private Set<String> readSiblingIds(WebDavDestination destination) {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = systemProvider.getSession(destination.workspace(), repositoryService.getCurrentRepository());
+      return getSiblingIds(session, destination);
+    } catch (PathNotFoundException e) {
+      return Set.of();
+    } catch (Exception e) {
+      LOG.warn("Nodes named as the node added at {} could not be read before it", destination.nodePath(), e);
+      return null;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Reads the node a COPY added: the one child of its name that the folder did
+   * not hold before the copy. A folder that allows same-name siblings gets the
+   * copy as a new sibling when the Overwrite step could not delete the node
+   * already there, which the bare path still names, and another request may
+   * add one of that name meanwhile: with more than one new child, the copy is
+   * not identified.
+   */
+  private static Node getAddedNode(Session session, WebDavDestination destination, Set<String> siblingsBefore) throws RepositoryException {
+    String name = StringUtils.substringAfterLast(destination.nodePath(), "/");
+    NodeIterator children = ((Node) session.getItem(destination.folderPath())).getNodes(name);
+    Node added = null;
+    while (children.hasNext()) {
+      Node child = children.nextNode();
+      if (child.getName().equals(name) && !siblingsBefore.contains(((ExtendedNode) child).getIdentifier())) {
+        if (added != null) {
+          throw new RepositoryException("More than one node named as the copy to " + destination.nodePath() + " was added");
+        }
+        added = child;
+      }
+    }
+    if (added == null) {
+      throw new PathNotFoundException(destination.nodePath());
+    }
+    return added;
+  }
+
+  private static Set<String> getSiblingIds(Session session, WebDavDestination destination) throws RepositoryException {
+    String name = StringUtils.substringAfterLast(destination.nodePath(), "/");
+    NodeIterator children = ((Node) session.getItem(destination.folderPath())).getNodes(name);
+    Set<String> ids = new HashSet<>();
+    while (children.hasNext()) {
+      Node child = children.nextNode();
+      if (child.getName().equals(name)) {
+        ids.add(((ExtendedNode) child).getIdentifier());
+      }
+    }
+    return ids;
+  }
+
+  private String getIdentifier(String repoPath) {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = systemProvider.getSession(workspaceName(repoPath), repositoryService.getCurrentRepository());
+      return ((ExtendedNode) session.getItem(path(repoPath))).getIdentifier();
+    } catch (Exception e) {
+      LOG.debug("Node {} not identified before its move", repoPath, e);
+      return null;
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Tells whether jcr may have copied the node of a move to another workspace:
+   * it moves only on depth infinity, and after its copy it answers success, or
+   * refuses the source's removal with 409 (the source gone meanwhile), 423 (a
+   * lock) or 500 (no remove right); any other answer comes before the copy.
+   */
+  private static boolean mayHaveCopied(Response response, String depthHeader) {
+    int status = response.getStatus();
+    if (status == HTTPStatus.CREATED || status == HTTPStatus.NO_CONTENT) {
+      return true;
+    }
+    return (depthHeader == null || INFINITY_DEPTH.equalsIgnoreCase(depthHeader))
+        && (status == HTTPStatus.CONFLICT || status == HTTPStatus.LOCKED || status == HTTPStatus.INTERNAL_ERROR);
+  }
+
+  private static String parentPath(String path) {
+    int index = path.lastIndexOf('/');
+    return index <= 0 ? "/" : path.substring(0, index);
   }
 
   private boolean isAnonymousUser() {

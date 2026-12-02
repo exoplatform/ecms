@@ -24,6 +24,7 @@ import org.junit.runners.Suite;
 import org.exoplatform.commons.testing.BaseExoContainerTestSuite;
 import org.exoplatform.commons.testing.ConfigTestCase;
 import org.exoplatform.services.wcm.search.base.BaseSearchTest;
+import org.exoplatform.services.wcm.search.connector.FileindexingConnectorPermissionsTest;
 import org.exoplatform.services.wcm.search.connector.TestFileSearchServiceConnector;
 
 /**
@@ -35,7 +36,8 @@ import org.exoplatform.services.wcm.search.connector.TestFileSearchServiceConnec
  */
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
-        TestFileSearchServiceConnector.class
+        TestFileSearchServiceConnector.class,
+        FileindexingConnectorPermissionsTest.class
 })
 @ConfigTestCase(BaseSearchTest.class)
 public class BaseSearchTestSuite extends BaseExoContainerTestSuite {
