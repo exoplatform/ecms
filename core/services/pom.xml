@@ -46,6 +46,10 @@
       <artifactId>social-component-core</artifactId>
     </dependency>
     <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+    </dependency>
+    <dependency>
       <groupId>io.meeds.social</groupId>
       <artifactId>social-component-service</artifactId>
     </dependency>

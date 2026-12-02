@@ -43,6 +43,7 @@ import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.impl.core.NodeImpl;
+import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.jcr.impl.core.query.QueryImpl;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
@@ -393,12 +394,24 @@ public class FileindexingConnector extends ElasticIndexingServiceConnector {
     return dcFields;
   }
 
-  private Set<String> computePermissions(Node node) throws RepositoryException {
+  /**
+   * Computes the identities that may find the node: those of its access list's
+   * entries, and its owner only where the repository grants the owner every
+   * right, in the owner's own personal folder, as the workspace's access manager
+   * builds it.
+   *
+   * @param node a file, read through a session of its workspace
+   * @return the identities indexed as the node's permissions
+   * @throws RepositoryException when the access list cannot be read
+   */
+  static Set<String> computePermissions(Node node) throws RepositoryException {
     Set<String> permissions = new HashSet<>();
 
     AccessControlList acl = ((ExtendedNode) node).getACL();
-    // Add the owner
-    permissions.add(acl.getOwner());
+    String owner = acl.getOwner();
+    if (owner != null && isInOwnPersonalFolder(node, owner)) {
+      permissions.add(owner);
+    }
     // Add permissions
     if (acl.getPermissionEntries() != null) {
       permissions.addAll(acl.getPermissionEntries()
@@ -408,5 +421,10 @@ public class FileindexingConnector extends ElasticIndexingServiceConnector {
     }
 
     return permissions;
+  }
+
+  private static boolean isInOwnPersonalFolder(Node node, String owner) throws RepositoryException {
+    return node.getSession() instanceof SessionImpl session
+        && session.getAccessManager().isInOwnPersonalFolder(node.getPath(), owner);
   }
 }
