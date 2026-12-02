@@ -508,13 +508,18 @@ public class AttachmentServiceImpl implements AttachmentService {
     Session session = null;
     try {
       session = Utils.getSession(sessionProviderService, repositoryService);
-      Node attachmentNode = session.getNodeByUUID(attachmentId);
+      Node attachmentNode = ((ExtendedSession) session).getNodeByIdentifier(attachmentId);
       Node destNode = Utils.getParentFolderNode(session,
                                                 manageDriveService,
                                                 nodeHierarchyCreator,
                                                 nodeFinder,
                                                 newPathDrive,
                                                 newPath);
+      // a move adds the node to the folder: the repository checks only add_node
+      // there, while every other addition there also needs set_property
+      if (!PermissionUtil.canAddNode(destNode) || !PermissionUtil.canSetProperty(destNode)) {
+        throw new AccessDeniedException("The user may not add documents to the destination folder");
+      }
       String destPath = destNode.getPath().concat("/").concat(attachmentNode.getName());
       session.move(attachmentNode.getPath(), destPath);
       Utils.applyFolderVisibility(attachmentNode, destNode);
