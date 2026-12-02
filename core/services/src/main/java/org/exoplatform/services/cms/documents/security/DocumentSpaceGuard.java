@@ -143,6 +143,35 @@ public class DocumentSpaceGuard {
   }
 
   /**
+   * @param space a space
+   * @return the path of the space's drive, at or under which lies every node
+   *         that {@link #getDocumentSpace} resolves to the space by its own
+   *         path; a version, a symlink, or a trashed or quarantined node it
+   *         resolves to the space by another path need not lie there
+   */
+  public String getDriveRoot(Space space) {
+    return nodeHierarchyCreator.getJcrPath(BasePath.CMS_GROUPS_PATH) + space.getGroupId();
+  }
+
+  /**
+   * Reads, from a path alone, the space drive it lies in, as
+   * {@link #getDocumentSpace} reads a stored path: the segment after the
+   * spaces' root names the drive, never a prefix of it.
+   *
+   * @param path a node's path
+   * @return the path of the space drive holding it, or null for a path
+   *         outside every space drive
+   */
+  public String getDriveRootOf(String path) {
+    String spacesRoot = nodeHierarchyCreator.getJcrPath(BasePath.CMS_GROUPS_PATH) + SPACES_SEGMENT;
+    if (path == null || !path.startsWith(spacesRoot)) {
+      return null;
+    }
+    String groupName = StringUtils.substringBefore(path.substring(spacesRoot.length()), "/");
+    return StringUtils.isBlank(groupName) ? null : spacesRoot + groupName;
+  }
+
+  /**
    * @param actor the user on whose behalf the platform grants access, null
    *          when unknown
    * @param source the grant's source, reported when it is skipped
