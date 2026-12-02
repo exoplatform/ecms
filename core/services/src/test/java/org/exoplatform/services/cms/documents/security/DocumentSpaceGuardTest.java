@@ -371,4 +371,20 @@ public class DocumentSpaceGuardTest {
     return node;
   }
 
+
+  /**
+   * The drive a path lies in is read from its segments, as the space of a
+   * stored path is: a prefix of another drive's name is not that drive.
+   */
+  @Test
+  public void testTheDriveOfAPathIsReadFromItsSegments() {
+    assertEquals("/Groups/spaces/sales", guard.getDriveRootOf("/Groups/spaces/sales/Documents/a.docx"));
+    assertEquals("/Groups/spaces/sales", guard.getDriveRootOf("/Groups/spaces/sales"));
+    assertEquals("/Groups/spaces/sales2", guard.getDriveRootOf("/Groups/spaces/sales2/Documents/a.docx"));
+    assertNull(guard.getDriveRootOf("/Groups/spaces/"));
+    assertNull(guard.getDriveRootOf("/Groups/platform/users/Documents/a.docx"));
+    assertNull(guard.getDriveRootOf("/Users/j___/jo___/joh___/john/Private/a.docx"));
+    assertNull(guard.getDriveRootOf(null));
+  }
+
 }
