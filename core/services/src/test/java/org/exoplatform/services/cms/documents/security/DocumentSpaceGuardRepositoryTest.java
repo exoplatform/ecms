@@ -27,6 +27,7 @@ import javax.jcr.version.Version;
 
 import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.wcm.BaseWCMTestCase;
@@ -207,6 +208,60 @@ public class DocumentSpaceGuardRepositoryTest extends BaseWCMTestCase {
     session.save();
     assertTrue(DocumentGrantOperation.holdsRead(session.getRootNode().getNode("GuardHeldNode/folder/document"),
                                                 "*:/spaces/team"));
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * The engine fact the WebDAV version restore relies on: a node read through
+   * a session before a restore that another session runs keeps the list it was
+   * read with, even after refresh(false); read again by its id through that
+   * session, the same node, which the session pools, is reloaded and shows the
+   * restored list; the list put back through it, which checks the restored
+   * document out first, is what a third session reads. WebDavServiceImplArrivalTest and
+   * WebDavServiceImplAccessListTest pin that the WebDAV restore reads it again
+   * after the restore.
+   */
+  public void testANodeReadBeforeARestoreInAnotherSessionKeepsItsListAfterRefreshUntilReadAgainById() throws Exception {
+    Node testNode = addNewNode("GuardRestoreReadNode");
+    Node document = versionedDocument(testNode);
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermission("john", new String[] { "read", "add_node", "set_property", "remove" });
+    document.save();
+    Version firstVersion = document.checkin();
+    document.checkout();
+    ((ExtendedNode) document).setPermission("*:/spaces/team", new String[] { "read" });
+    ((ExtendedNode) document).removePermission("john");
+    document.save();
+    String id = ((ExtendedNode) document).getIdentifier();
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      ExtendedSession otherSession = (ExtendedSession) systemProvider.getSession(COLLABORATION_WS, repository);
+      Node stored = otherSession.getNodeByIdentifier(id);
+      Map<String, List<String>> before = guard.getAccessList(stored);
+
+      document.restore(firstVersion, true);
+      stored.refresh(false);
+
+      assertEquals(before, guard.getAccessList(stored));
+      Node readAgain = otherSession.getNodeByIdentifier(id);
+      assertSame(stored, readAgain);
+      Map<String, List<String>> restored = guard.getAccessList(readAgain);
+      assertTrue(restored.toString(), restored.containsKey("john"));
+      assertFalse(restored.toString(), restored.containsKey("*:/spaces/team"));
+      assertFalse(readAgain.isCheckedOut());
+      guard.restoreAccessList(readAgain, before);
+      SessionProvider thirdProvider = SessionProvider.createSystemProvider();
+      try {
+        Node readByAnother = ((ExtendedSession) thirdProvider.getSession(COLLABORATION_WS, repository)).getNodeByIdentifier(id);
+        assertEquals(before, guard.getAccessList(readByAnother));
+        assertTrue(readByAnother.isCheckedOut());
+      } finally {
+        thirdProvider.close();
+      }
+    } finally {
+      systemProvider.close();
+    }
     testNode.remove();
     session.save();
   }
