@@ -139,7 +139,7 @@ public class TestFileSearchRestService {
     when(userACL.isUserInGroup(bob, "/platform/administrators")).thenReturn(false);
     mockPrivateNode();
 
-    fileSearchRestService.searchRecentDocuments("hello", false, null, null, 10, false, null, null);
+    fileSearchRestService.searchRecentDocuments("hello", false, null, null, 10, false, null, null, false);
 
     JsonNode scope = getScopeClauses(getSentQuery());
     assertEquals(3, scope.size());
@@ -165,7 +165,7 @@ public class TestFileSearchRestService {
     when(userACL.isUserInGroup(bob, "/platform/administrators")).thenReturn(true);
     mockPrivateNodeLeniently();
 
-    fileSearchRestService.searchRecentDocuments("hello", false, null, null, 10, false, null, null);
+    fileSearchRestService.searchRecentDocuments("hello", false, null, null, 10, false, null, null, false);
 
     assertNull(getScopeClauses(getSentQuery()));
   }
@@ -175,7 +175,7 @@ public class TestFileSearchRestService {
     when(userACL.isSuperUser(bob)).thenReturn(true);
     mockPrivateNodeLeniently();
 
-    fileSearchRestService.searchRecentDocuments("hello", false, null, null, 10, false, null, null);
+    fileSearchRestService.searchRecentDocuments("hello", false, null, null, 10, false, null, null, false);
 
     assertNull(getScopeClauses(getSentQuery()));
   }
