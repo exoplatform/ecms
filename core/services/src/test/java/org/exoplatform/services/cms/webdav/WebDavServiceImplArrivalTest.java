@@ -27,6 +27,7 @@ import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -52,6 +53,7 @@ import javax.ws.rs.core.UriInfo;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.InOrder;
 import org.slf4j.LoggerFactory;
 
 import org.exoplatform.common.http.HTTPStatus;
@@ -108,6 +110,8 @@ public class WebDavServiceImplArrivalTest {
   private Session             writingSession;
 
   private ExtendedSession     systemSession;
+
+  private ExtendedNode        restoredDocument;
 
   private ExtendedNode        folder;
 
@@ -579,6 +583,13 @@ public class WebDavServiceImplArrivalTest {
     verify(recorder).record(ArrivalFailureRecord.arrival("copy1", "collaboration", "/Groups/spaces/sales", "folder1", null));
   }
 
+  /**
+   * The document is read again by its id after the restore, which reloads the
+   * node the system session holds: read only before it, the node keeps the list
+   * it was read with, the restore having run in another session, and the
+   * put-back would compare that list with itself and write nothing. Mutant: the
+   * read by id before the restore.
+   */
   @Test
   public void testAVersionRestoreKeepsTheAccessListOfASpaceDocument() throws Exception {
     ExtendedNode stored = versionedSpaceDocument(null);
@@ -589,7 +600,10 @@ public class WebDavServiceImplArrivalTest {
 
     assertSame(restored, webDavService.uncheckout("repository", "collaboration" + DESTINATION_PATH, null, null));
 
-    verify(guard).restoreAccessList(stored, accessList);
+    InOrder inOrder = inOrder(webDavService, systemSession, guard);
+    inOrder.verify(webDavService).restoreCheckedOutVersion(any(), any(), any(), any());
+    inOrder.verify(systemSession).getNodeByIdentifier("document1");
+    inOrder.verify(guard).restoreAccessList(restoredDocument, accessList);
   }
 
   /**
@@ -612,10 +626,11 @@ public class WebDavServiceImplArrivalTest {
         Map<String, List<String>> before = Map.of("*:/spaces/sales", List.of("read"));
         Map<String, List<String>> broughtBack = Map.of("john", List.of("read", "remove"));
         Map<String, List<String>> pendingPutBack = Map.of("*:/spaces/sales", List.of("read"), "john", List.of("read"));
-        when(guard.getAccessList(stored)).thenReturn(before, broughtBack, pendingPutBack);
+        when(guard.getAccessList(stored)).thenReturn(before);
+        when(guard.getAccessList(restoredDocument)).thenReturn(broughtBack, pendingPutBack);
         errors.list.clear();
         doReturn(Response.ok().build()).when(webDavService).restoreCheckedOutVersion(any(), any(), any(), any());
-        doThrow(new RepositoryException("put back")).when(guard).restoreAccessList(stored, before);
+        doThrow(new RepositoryException("put back")).when(guard).restoreAccessList(restoredDocument, before);
 
         Response response = webDavService.uncheckout("repository", "collaboration" + DESTINATION_PATH, null, null);
 
@@ -912,7 +927,10 @@ public class WebDavServiceImplArrivalTest {
     when(guard.getDocumentSpace(document)).thenReturn(space);
     ExtendedNode stored = mock(ExtendedNode.class);
     when(stored.getIdentifier()).thenReturn("document1");
+    when(stored.getSession()).thenReturn(systemSession);
     when(systemSession.getItem(DESTINATION_PATH)).thenReturn(stored);
+    restoredDocument = mock(ExtendedNode.class);
+    when(systemSession.getNodeByIdentifier("document1")).thenReturn(restoredDocument);
     return stored;
   }
 
