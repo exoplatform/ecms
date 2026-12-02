@@ -80,6 +80,10 @@ public class WebDavServiceImplAccessListTest {
 
   private Node                storedDocument;
 
+  private Node                restoredDocument;
+
+  private Session             systemSession;
+
   @Before
   public void setUp() throws Exception {
     webDavService = mock(WebDavServiceImpl.class, withSettings().defaultAnswer(CALLS_REAL_METHODS));
@@ -95,7 +99,7 @@ public class WebDavServiceImplAccessListTest {
     repositoryEntry.setName("repository");
     when(repository.getConfiguration()).thenReturn(repositoryEntry);
     when(repositoryService.getCurrentRepository()).thenReturn(repository);
-    Session systemSession = mock(ExtendedSession.class);
+    systemSession = mock(ExtendedSession.class);
     when(repository.getSystemSession("collaboration")).thenReturn(systemSession);
 
     document = mock(Node.class);
@@ -108,6 +112,10 @@ public class WebDavServiceImplAccessListTest {
     when(nodeFinder.getItem(anyString(), anyString(), any(Boolean.class))).thenReturn(document);
     storedDocument = mock(ExtendedNode.class);
     when(systemSession.getItem(DOCUMENT_PATH)).thenReturn(storedDocument);
+    when(((ExtendedNode) storedDocument).getIdentifier()).thenReturn("doc1");
+    when(storedDocument.getSession()).thenReturn(systemSession);
+    restoredDocument = mock(ExtendedNode.class);
+    when(((ExtendedSession) systemSession).getNodeByIdentifier("doc1")).thenReturn(restoredDocument);
 
     guard = mock(DocumentSpaceGuard.class);
     doReturn(guard).when(webDavService).getDocumentSpaceGuard();
@@ -194,11 +202,11 @@ public class WebDavServiceImplAccessListTest {
 
     assertSame(restored, webDavService.uncheckout("repository", REPO_PATH, null, null));
 
-    InOrder inOrder = inOrder(guard, webDavService, storedDocument);
+    InOrder inOrder = inOrder(guard, webDavService, systemSession);
     inOrder.verify(guard).getAccessList(storedDocument);
     inOrder.verify(webDavService).restoreCheckedOutVersion(any(), any(), any(), any());
-    inOrder.verify(storedDocument).refresh(false);
-    inOrder.verify(guard).restoreAccessList(storedDocument, accessList);
+    inOrder.verify((ExtendedSession) systemSession).getNodeByIdentifier("doc1");
+    inOrder.verify(guard).restoreAccessList(restoredDocument, accessList);
   }
 
   @Test
@@ -211,10 +219,11 @@ public class WebDavServiceImplAccessListTest {
 
     assertSame(restored, webDavService.uncheckout("repository", REPO_PATH, null, null));
 
-    InOrder inOrder = inOrder(guard, webDavService, storedDocument);
+    InOrder inOrder = inOrder(guard, webDavService, systemSession);
     inOrder.verify(guard).getAccessList(storedDocument);
     inOrder.verify(webDavService).restoreCheckedOutVersion(any(), any(), any(), any());
-    inOrder.verify(guard).restoreAccessList(storedDocument, accessList);
+    inOrder.verify((ExtendedSession) systemSession).getNodeByIdentifier("doc1");
+    inOrder.verify(guard).restoreAccessList(restoredDocument, accessList);
   }
 
   @Test
