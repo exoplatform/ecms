@@ -2,6 +2,7 @@ package org.exoplatform.wcm.connector.collaboration;
 
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.MissingResourceException;
 import java.util.ResourceBundle;
@@ -24,8 +25,8 @@ import javax.ws.rs.core.Request;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.Status;
 
+import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.tika.io.IOUtils;
 import org.json.JSONObject;
 import org.picocontainer.Startable;
 
@@ -281,7 +282,7 @@ public class OpenInOfficeConnector implements ResourceContainer, Startable {
 
       String shortCutContent = "[InternetShortcut]\n";
       shortCutContent += "URL=" + obsPath + "\n";
-      return Response.ok(IOUtils.toInputStream(shortCutContent), MediaType.APPLICATION_OCTET_STREAM)
+      return Response.ok(IOUtils.toInputStream(shortCutContent, StandardCharsets.UTF_8), MediaType.APPLICATION_OCTET_STREAM)
                      .header("Content-Disposition", "attachment; filename=" + node.getName() + ".url")
                      .header("Content-type", "application/internet-shortcut")
                      .build();
