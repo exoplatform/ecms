@@ -28,6 +28,7 @@ import org.exoplatform.services.attachments.listener.NoteAttachmentUpdateListene
 import org.exoplatform.services.attachments.listener.UpdateContentPermissionsListenerGrantTest;
 import org.exoplatform.services.attachments.listener.UpdateContentPermissionsListenerTest;
 import org.exoplatform.services.attachments.service.AttachmentServiceTest;
+import org.exoplatform.services.attachments.service.AttachmentMoveTest;
 import org.exoplatform.services.attachments.service.AttachmentServiceImplTest;
 import org.exoplatform.services.attachments.storage.AttachmentStorageImplTest;
 import org.exoplatform.services.attachments.utils.EntityBuilderTest;
@@ -35,10 +36,14 @@ import org.exoplatform.services.cms.documents.TestDocumentService;
 import org.exoplatform.services.cms.documents.TestDocumentTypeService;
 import org.exoplatform.services.cms.documents.impl.DocumentEditorProviderImplTest;
 import org.exoplatform.services.cms.documents.impl.DocumentServiceImplTest;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorderTest;
+import org.exoplatform.services.cms.documents.security.DocumentArrivalRepositoryTest;
+import org.exoplatform.services.cms.documents.security.DocumentArrivalTest;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuardRepositoryTest;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuardTest;
 import org.exoplatform.services.cms.lock.impl.TestLockService;
 import org.exoplatform.services.cms.webdav.WebDavServiceImplAccessListTest;
+import org.exoplatform.services.cms.webdav.WebDavServiceImplArrivalTest;
 import org.exoplatform.services.ecm.dms.cms.TestCmsService;
 import org.exoplatform.services.ecm.dms.configuration.TestDMSConfigurationService;
 import org.exoplatform.services.ecm.dms.documents.TestTrashService;
@@ -86,6 +91,7 @@ import org.exoplatform.services.wcm.utils.IdentitySessionProviderTest;
   DocumentEditorProviderImplTest.class,
   AttachmentServiceTest.class,
   AttachmentServiceImplTest.class,
+  AttachmentMoveTest.class,
   EntityBuilderTest.class,
   AttachmentStorageImplTest.class,
   NoteAttachmentUpdateListenerTest.class,
@@ -94,8 +100,12 @@ import org.exoplatform.services.wcm.utils.IdentitySessionProviderTest;
   IdentitySessionProviderTest.class,
   DocumentSpaceGuardTest.class,
   DocumentSpaceGuardRepositoryTest.class,
+  ArrivalFailureRecorderTest.class,
+  DocumentArrivalTest.class,
+  DocumentArrivalRepositoryTest.class,
   UpdateContentPermissionsListenerGrantTest.class,
-  WebDavServiceImplAccessListTest.class
+  WebDavServiceImplAccessListTest.class,
+  WebDavServiceImplArrivalTest.class
 })
 @ConfigTestCase(BaseWCMTestCase.class)
 public class BaseWCMTestSuite extends BaseExoContainerTestSuite {

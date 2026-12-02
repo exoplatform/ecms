@@ -50,10 +50,12 @@ import org.mockito.InOrder;
 import org.exoplatform.common.http.HTTPStatus;
 import org.exoplatform.common.util.HierarchicalProperty;
 import org.exoplatform.commons.api.settings.ExoFeatureService;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
+import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.security.ConversationState;
@@ -104,11 +106,12 @@ public class WebDavServiceImplAccessListTest {
     when(document.getSession()).thenReturn(userSession);
     when(document.getPath()).thenReturn(DOCUMENT_PATH);
     when(nodeFinder.getItem(anyString(), anyString(), any(Boolean.class))).thenReturn(document);
-    storedDocument = mock(Node.class);
+    storedDocument = mock(ExtendedNode.class);
     when(systemSession.getItem(DOCUMENT_PATH)).thenReturn(storedDocument);
 
     guard = mock(DocumentSpaceGuard.class);
     doReturn(guard).when(webDavService).getDocumentSpaceGuard();
+    doReturn(mock(ArrivalFailureRecorder.class)).when(webDavService).getArrivalFailureRecorder();
     ConversationState.setCurrent(new ConversationState(new Identity("mary")));
   }
 
@@ -224,7 +227,7 @@ public class WebDavServiceImplAccessListTest {
   }
 
   @Test
-  public void testUncheckoutLeavesTheAccessListToAMemberTheSpaceAllows() throws Exception {
+  public void testUncheckoutLeavesTheAccessListOfADocumentNoSpaceHoldsToAMemberTheGuardAllows() throws Exception {
     when(guard.getAccessListChangeRefusal(document, "mary", null)).thenReturn(null);
     Response restored = Response.ok().build();
     doReturn(restored).when(webDavService).restoreCheckedOutVersion(any(), any(), any(), any());
