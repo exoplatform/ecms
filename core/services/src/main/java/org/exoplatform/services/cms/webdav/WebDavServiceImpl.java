@@ -1504,12 +1504,14 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
         return Response.status(HTTPStatus.FORBIDDEN).build();
       }
       Response response = restoreCheckedOutVersion(repoName, repoPath, lockTokenHeader, ifHeader);
-      // read before the put-back: a failed save leaves its pending changes readable in the session
+      // read again by id after the restore, which reloads the node: read only before it, the node keeps the list it was
+      // read with, the restore having run in another session; and read before the put-back: a failed save leaves its
+      // pending changes readable in the session
       Map<String, List<String>> broughtBack = null;
       try {
-        storedNode.refresh(false);
-        broughtBack = readAccessList(storedNode);
-        getDocumentSpaceGuard().restoreAccessList(storedNode, accessList);
+        Node restoredNode = ((ExtendedSession) storedNode.getSession()).getNodeByIdentifier(nodeId);
+        broughtBack = readAccessList(restoredNode);
+        getDocumentSpaceGuard().restoreAccessList(restoredNode, accessList);
       } catch (Exception e) {
         // the version is restored with its own access list, which the retry replaces
         if (refused) {
@@ -1798,7 +1800,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     try {
       return getDocumentSpaceGuard().getAccessList(node);
     } catch (Exception e) {
-      LOG.debug("Access list of {} not readable after its failed put-back", node, e);
+      LOG.debug("Access list of {} not readable after the restore", node, e);
       return null;
     }
   }
