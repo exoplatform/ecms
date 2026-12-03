@@ -71,20 +71,15 @@
       <mime>application/vnd.ms-word.template.macroenabled.12</mime>
     </parser>
 
-    <parser name="parse-html" class="org.apache.tika.parser.html.HtmlParser">
-      <mime>text/html</mime>
-    </parser>
-
-    <parser mame="parse-rtf" class="org.apache.tika.parser.rtf.RTFParser">
+    <parser name="parse-rtf" class="org.apache.tika.parser.microsoft.rtf.RTFParser">
       <mime>application/rtf</mime>
-    </parser>
-
-    <parser name="parse-pdf" class="org.apache.tika.parser.pdf.PDFParser">
-      <mime>application/pdf</mime>
+      <mime>text/rtf</mime>
     </parser>
 
     <parser name="parse-txt" class="org.apache.tika.parser.txt.TXTParser">
       <mime>text/plain</mime>
+      <mime>text/csv</mime>
+      <mime>text/tab-separated-values</mime>
       <mime>script/groovy</mime>
       <mime>application/x-groovy</mime>
       <mime>application/x-javascript</mime>
@@ -93,7 +88,7 @@
       <mime>text/css</mime>
     </parser>
 
-    <parser name="parse-openoffice" class="org.apache.tika.parser.opendocument.OpenOfficeParser">
+    <parser name="parse-openoffice" class="org.apache.tika.parser.odf.OpenDocumentParser">
 
       <mime>application/vnd.oasis.opendocument.database</mime>
 
