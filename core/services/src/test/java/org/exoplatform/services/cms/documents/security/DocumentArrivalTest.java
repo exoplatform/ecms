@@ -18,8 +18,10 @@
 package org.exoplatform.services.cms.documents.security;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -63,7 +65,7 @@ public class DocumentArrivalTest {
     destination = mock(Node.class);
     when(guard.getDocumentSpace(destination)).thenReturn(space);
     when(guard.getDriveRoot(space)).thenReturn(SALES);
-    arrival = new DocumentArrival(guard, mock(ArrivalFailureRecorder.class), null);
+    arrival = new DocumentArrival(guard, mock(ArrivalFailureRecorder.class), null, null, null);
   }
 
   @Test
@@ -154,6 +156,24 @@ public class DocumentArrivalTest {
                                                                        List.of("read")));
 
     assertEquals(list("james", List.of("read", "add_node"), "*:/spaces/sales", List.of("read")), kept);
+  }
+
+  /**
+   * D-41's test: the space keeps a node whose own list gives its managers, or
+   * every membership of its group, every right. Mutants: the any type not
+   * read; a single right taken for every right; the group not compared.
+   */
+  @Test
+  public void testASpaceKeepsANodeGivingItsManagersEveryRight() {
+    when(space.getGroupId()).thenReturn("/spaces/sales");
+
+    assertTrue(arrival.isKeptBySpace(list("manager:/spaces/sales", ALL, "john", ALL), space));
+    assertTrue(arrival.isKeptBySpace(list("*:/spaces/sales", ALL), space));
+    assertFalse(arrival.isKeptBySpace(list("manager:/spaces/sales", List.of("read", "add_node", "set_property")), space));
+    assertFalse(arrival.isKeptBySpace(list("*:/spaces/sales", List.of("read")), space));
+    assertFalse(arrival.isKeptBySpace(list("member:/spaces/sales", ALL, "john", ALL), space));
+    assertFalse(arrival.isKeptBySpace(list("manager:/spaces/sales2", ALL, "*:/spaces/marketing", ALL), space));
+    assertFalse(arrival.isKeptBySpace(null, space));
   }
 
   private static Map<String, List<String>> list(Object... identitiesAndPermissions) {
