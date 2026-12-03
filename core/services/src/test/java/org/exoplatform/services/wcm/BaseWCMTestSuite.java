@@ -34,6 +34,7 @@ import org.exoplatform.services.cms.documents.TestDocumentService;
 import org.exoplatform.services.cms.documents.TestDocumentTypeService;
 import org.exoplatform.services.cms.documents.impl.DocumentEditorProviderImplTest;
 import org.exoplatform.services.cms.documents.impl.DocumentServiceImplTest;
+import org.exoplatform.services.cms.lock.impl.LockServiceImplStartTest;
 import org.exoplatform.services.cms.lock.impl.TestLockService;
 import org.exoplatform.services.cms.webdav.TestWebDavUncheckoutAccessList;
 import org.exoplatform.services.ecm.dms.cms.TestCmsService;
@@ -67,6 +68,7 @@ import org.exoplatform.services.wcm.utils.IdentitySessionProviderTest;
   TestFriendlyService.class,
   TestDocumentTypeService.class,
   TestLockService.class,
+  LockServiceImplStartTest.class,
   TestTrashService.class,
   TestRelationsService.class,
   TestDriveService.class,
