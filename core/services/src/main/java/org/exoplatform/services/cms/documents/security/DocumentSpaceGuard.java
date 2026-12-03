@@ -122,7 +122,8 @@ public class DocumentSpaceGuard {
    * @param node a document, a version, a symlink or a folder
    * @return the space whose drive holds it, or null
    * @throws RepositoryException when the node, its target or its versionable
-   *           node cannot be read: the caller fails closed
+   *           node cannot be read, or the trash home for a trashed node: the
+   *           caller fails closed
    */
   public Space getDocumentSpace(Node node) throws RepositoryException {
     Node document = node;
@@ -169,6 +170,46 @@ public class DocumentSpaceGuard {
     }
     String groupName = StringUtils.substringBefore(path.substring(spacesRoot.length()), "/");
     return StringUtils.isBlank(groupName) ? null : spacesRoot + groupName;
+  }
+
+  /**
+   * Reads the space drive a node belongs to by its own stored path: its path,
+   * or, for a trashed or quarantined node, the path its restore path gives
+   * it. A link is not followed to its target.
+   *
+   * @param node a node
+   * @return the path of the space drive holding it, or null for a node
+   *         outside every space drive
+   * @throws RepositoryException when the node's path or its restore path
+   *           cannot be read, or the trash home for a trashed node
+   */
+  public String getStoredDriveRoot(Node node) throws RepositoryException {
+    return getDriveRootOf(getStoredPath(node));
+  }
+
+  /**
+   * Reads the path of the folder a node lies in where it is stored: its
+   * parent's path, or, for a node directly under the trash home or the
+   * quarantine root, the parent of its restore path, the folder it was taken
+   * from. A node deeper in a trashed or quarantined folder keeps its parent.
+   *
+   * @param node a node
+   * @return the folder's path, null for a node directly under the trash home
+   *         or the quarantine root with no restore path
+   * @throws RepositoryException when the node's path, its restore path or the
+   *           trash home for a trashed node cannot be read
+   */
+  public String getStoredParentPath(Node node) throws RepositoryException {
+    String path = node.getPath();
+    int index = path.lastIndexOf('/');
+    String parentPath = index > 0 ? path.substring(0, index) : "/";
+    String root = getTrashOrQuarantineRoot(node);
+    if (root == null || !parentPath.equals(root)) {
+      return parentPath;
+    }
+    String restorePath = getRestorePath(node.getSession().getWorkspace().getName(), path);
+    int restoreIndex = restorePath == null ? -1 : restorePath.lastIndexOf('/');
+    return restoreIndex > 0 ? restorePath.substring(0, restoreIndex) : null;
   }
 
   /**
@@ -311,15 +352,35 @@ public class DocumentSpaceGuard {
     if (path.startsWith(groupsRoot + "/")) {
       return path;
     }
-    Node trashHome = trashService.getTrashHomeNode();
-    for (String root : new String[] { trashHome == null ? null : trashHome.getPath(), QUARANTINE_ROOT }) {
-      if (root != null && path.startsWith(root + "/")) {
-        String restoredPath = root + "/" + StringUtils.substringBefore(path.substring(root.length() + 1), "/");
-        String restorePath = getRestorePath(document.getSession().getWorkspace().getName(), restoredPath);
-        return restorePath == null ? path : restorePath + path.substring(restoredPath.length());
-      }
+    String root = getTrashOrQuarantineRoot(document);
+    if (root != null) {
+      String restoredPath = root + "/" + StringUtils.substringBefore(path.substring(root.length() + 1), "/");
+      String restorePath = getRestorePath(document.getSession().getWorkspace().getName(), restoredPath);
+      return restorePath == null ? path : restorePath + path.substring(restoredPath.length());
     }
     return path;
+  }
+
+  /**
+   * @return the trash home's path for a trashed node, the quarantine root for
+   *         a quarantined one, null otherwise
+   */
+  private String getTrashOrQuarantineRoot(Node node) throws RepositoryException {
+    String path = node.getPath();
+    if (path.startsWith(QUARANTINE_ROOT + "/")) {
+      return QUARANTINE_ROOT;
+    }
+    if (!trashService.isInTrash(node)) {
+      return null;
+    }
+    // the trash home's read answers null on any failure: a trashed node read by its trash path would be taken for one
+    // outside every space
+    Node trashHome = trashService.getTrashHomeNode();
+    if (trashHome == null) {
+      throw new RepositoryException("The trash home could not be read: the restore path of trashed node " + path + " is not known");
+    }
+    String trashRoot = trashHome.getPath();
+    return path.startsWith(trashRoot + "/") ? trashRoot : null;
   }
 
   /**
