@@ -152,6 +152,82 @@ public class ArrivalFailureRecorderTest {
     assertEquals(List.of(restoreKey, arrivalKey), List.copyOf(recorder.getRecords().keySet()));
   }
 
+  /**
+   * The retry and the upgrade step read one node's records at its turn: only
+   * that node's, in the order of their stamps. Mutants: every node's records;
+   * the order of their keys.
+   */
+  @Test
+  public void testOneNodesRecordsAreReadInTheOrderOfTheirStamps() {
+    storeWrites();
+    String restoreKey = recorder.record(versionRestore());
+    recorder.record(ArrivalFailureRecord.arrival("other", "collaboration", "/Groups/spaces/sales", "folder1", null));
+    String arrivalKey = recorder.record(arrival());
+
+    Map<String, ArrivalFailureRecord> records = recorder.getRecords(NODE_ID);
+
+    assertEquals(List.of(restoreKey, arrivalKey), List.copyOf(records.keySet()));
+    assertEquals(versionRestore(), records.get(restoreKey));
+  }
+
+  /**
+   * The per-node read parses only that node's values: another node's value
+   * that is not a record is neither parsed nor logged at each node's turn.
+   * Mutant: every value parsed, then filtered.
+   */
+  @Test
+  public void testOneNodesReadLeavesTheOtherNodesValuesUnread() {
+    storeWrites();
+    String arrivalKey = recorder.record(arrival());
+    stored.put("other:ARRIVAL:0000000000001-000000000001-u", SettingValue.create("not a record"));
+
+    Map<String, ArrivalFailureRecord> records = recorder.getRecords(NODE_ID);
+
+    assertEquals(List.of(arrivalKey), List.copyOf(records.keySet()));
+    assertTrue(errors().isEmpty());
+  }
+
+  @Test
+  public void testARecordIsRemovedByItsKey() {
+    String key = recorder.record(arrival());
+
+    recorder.remove(key);
+
+    verify(settingService).remove(Context.GLOBAL, ArrivalFailureRecorder.SCOPE, key);
+  }
+
+  /**
+   * A restore's record keeps the folder the restore landed in and the nearest
+   * kept ancestor; a record written before that field existed reads it as
+   * none. Mutant: the kept ancestor not written.
+   */
+  @Test
+  public void testARestoreRecordIsReadBackWithItsLandingFolderAndKeptAncestor() {
+    storeWrites();
+    Map<String, List<String>> cameBack = new LinkedHashMap<>();
+    cameBack.put("john", List.of("read", "add_node", "set_property", "remove"));
+    ArrivalFailureRecord restore = ArrivalFailureRecord.restore(NODE_ID,
+                                                                "collaboration",
+                                                                "/Groups/spaces/sales",
+                                                                cameBack,
+                                                                "landing1",
+                                                                "ancestor1");
+    String key = recorder.record(restore);
+    stored.put("older:ARRIVAL:0000000000001-000000000001-u",
+               SettingValue.create("{\"failureCase\":\"ARRIVAL\",\"nodeId\":\"older\",\"workspace\":\"collaboration\","
+                   + "\"drive\":\"/Groups/spaces/sales\",\"destinationFolderId\":\"folder1\",\"accessList\":null,"
+                   + "\"before\":null,\"broughtBack\":null}"));
+
+    Map<String, ArrivalFailureRecord> records = recorder.getRecords();
+
+    assertEquals(restore, records.get(key));
+    assertEquals(ArrivalFailureCase.RESTORE, records.get(key).failureCase());
+    assertEquals("landing1", records.get(key).destinationFolderId());
+    assertEquals("ancestor1", records.get(key).keptAncestorId());
+    assertNull(records.get("older:ARRIVAL:0000000000001-000000000001-u").keptAncestorId());
+    assertTrue(errors().isEmpty());
+  }
+
   @Test
   public void testAFailedWriteIsTriedOnceMoreWithTheSameKey() {
     doThrow(new IllegalStateException("UK_STG_SCOPE_01")).doNothing()

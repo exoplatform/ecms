@@ -20,6 +20,7 @@ package org.exoplatform.services.cms.documents.security;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -35,6 +36,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import javax.jcr.AccessDeniedException;
+import javax.jcr.Node;
 import javax.jcr.Property;
 import javax.jcr.RepositoryException;
 import javax.jcr.Workspace;
@@ -107,6 +109,8 @@ public class DocumentSpaceGuardTest {
     ExtendedNode trashHome = mock(ExtendedNode.class);
     lenient().when(trashHome.getPath()).thenReturn("/Trash");
     lenient().when(trashService.getTrashHomeNode()).thenReturn(trashHome);
+    lenient().when(trashService.isInTrash(any())).thenAnswer(invocation -> ((Node) invocation.getArgument(0)).getPath()
+                                                                                                         .startsWith("/Trash/"));
     lenient().when(nodeHierarchyCreator.getJcrPath(BasePath.CMS_GROUPS_PATH)).thenReturn("/Groups");
     space = new Space();
     space.setId(5L);
@@ -166,6 +170,26 @@ public class DocumentSpaceGuardTest {
     ExtendedNode quarantinedDocument = nodeInWorkspace("/Quarantine/a.docx[2]");
     doReturn("/Groups/spaces/marketing/Documents/a.docx").when(guard).getRestorePath("collaboration", "/Quarantine/a.docx[2]");
 
+    assertEquals(space, guard.getDocumentSpace(quarantinedDocument));
+  }
+
+  /**
+   * The trash home unreadable, a trashed document's space fails to resolve,
+   * so the callers fail closed, while a document of a space's drive, of the
+   * quarantine or of a personal drive is still resolved, the trash home never
+   * read for them. Mutants: the unreadable trash home taken for no trash, a
+   * trashed document of a space answered as no space's; the trash home read
+   * for every document outside the groups' drives, a personal one refused.
+   */
+  @Test
+  public void testTheSpaceOfATrashedDocumentFailsWhenTheTrashHomeCannotBeRead() throws Exception {
+    when(trashService.getTrashHomeNode()).thenReturn(null);
+    ExtendedNode quarantinedDocument = nodeInWorkspace("/Quarantine/a.docx");
+    doReturn("/Groups/spaces/marketing/Documents/a.docx").when(guard).getRestorePath("collaboration", "/Quarantine/a.docx");
+
+    assertThrows(RepositoryException.class, () -> guard.getDocumentSpace(nodeInWorkspace("/Trash/folder/a.docx")));
+    assertNull(guard.getDocumentSpace(node("/Users/m___/ma___/mar___/mary/Private/a.docx")));
+    assertEquals(space, guard.getDocumentSpace(node("/Groups/spaces/marketing/Documents/a.docx")));
     assertEquals(space, guard.getDocumentSpace(quarantinedDocument));
   }
 

@@ -34,18 +34,24 @@ import java.util.Map;
  * @param destinationFolderId for an arrival, the folder whose entries the node
  *          takes; null when the arriving node or its parent could not be read,
  *          the retry then reading the node's current parent, its drive check
- *          clearing a node moved out since
+ *          clearing a node moved out since. For a restore, the folder the
+ *          restore landed in
  * @param accessList for an arrival, the node's list as the arrival left it;
  *          null when its read failed, when the arrival failed before any node
  *          was handled, for a copy kept after its deletion failed, or for a
  *          node kept over the file it replaced, or moved from another
  *          workspace, whose arrival could not be decided, the retry then
- *          starting from the node's current list
+ *          starting from the node's current list. For a restore, the node's
+ *          list as it came back; null when its read failed, the restore then
+ *          having decided no verdict on it
  * @param before for a version restore, the list the document held before it,
  *          null for a document that read its parent's
  * @param broughtBack for a version restore, the list the restore brought back,
  *          read before the put-back; null when its read failed, or for a
  *          version that brought back no list of its own
+ * @param keptAncestorId for a restore, the node's nearest ancestor in the
+ *          restored subtree that carries its own list and that the restore
+ *          kept, as the restore decided it; null for none
  */
 public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String nodeId,
@@ -54,7 +60,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String destinationFolderId,
                                    Map<String, List<String>> accessList,
                                    Map<String, List<String>> before,
-                                   Map<String, List<String>> broughtBack) {
+                                   Map<String, List<String>> broughtBack,
+                                   String keptAncestorId) {
 
   /**
    * @param nodeId the node's id
@@ -77,7 +84,38 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     destinationFolderId,
                                     accessList,
                                     null,
+                                    null,
                                     null);
+  }
+
+  /**
+   * @param nodeId the node's id
+   * @param workspace the node's workspace
+   * @param drive the path of the drive of the space the restore brought the
+   *          node back to
+   * @param accessList the node's list as it came back, null when its read
+   *          failed
+   * @param landingFolderId the folder the restore landed in
+   * @param keptAncestorId the node's nearest kept ancestor in the restored
+   *          subtree, null for none
+   * @return the record of a restore from the trash or the quarantine whose
+   *         handling of the node failed
+   */
+  public static ArrivalFailureRecord restore(String nodeId,
+                                             String workspace,
+                                             String drive,
+                                             Map<String, List<String>> accessList,
+                                             String landingFolderId,
+                                             String keptAncestorId) {
+    return new ArrivalFailureRecord(ArrivalFailureCase.RESTORE,
+                                    nodeId,
+                                    workspace,
+                                    drive,
+                                    landingFolderId,
+                                    accessList,
+                                    null,
+                                    null,
+                                    keptAncestorId);
   }
 
   /**
@@ -101,7 +139,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     null,
                                     null,
                                     before,
-                                    broughtBack);
+                                    broughtBack,
+                                    null);
   }
 
 }

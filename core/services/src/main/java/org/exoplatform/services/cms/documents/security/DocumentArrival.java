@@ -18,9 +18,14 @@
 package org.exoplatform.services.cms.documents.security;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
@@ -31,12 +36,18 @@ import javax.jcr.query.Query;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
+import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.Authenticator;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityConstants;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
 
 import io.meeds.social.space.security.SpaceSecurityAudit;
 
@@ -49,13 +60,30 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * else; then each of those nodes takes the entries of the folder the arrival
  * lands in, merged identity by identity. The removal reads only a node's own
  * list and its parent's, so its outcome does not depend on the order in which
- * the nodes are reached; the folder lies outside the arriving subtree.
+ * the nodes are reached; the folder lies outside the arriving subtree. The
+ * same rules apply node by node through {@link #handleNode}, which a restore
+ * from the trash or the quarantine, the retry of a failure and the upgrade
+ * step call.
  */
 public class DocumentArrival {
 
   public static final String           SOURCE_ARRIVAL    = "arrival";
 
+  public static final String           SOURCE_RESTORE    = "restore";
+
+  public static final String           SOURCE_RETRY      = "retry";
+
+  public static final String           SOURCE_UPGRADE    = "upgrade";
+
+  /**
+   * The entry written alone when the rules leave a node's list empty, which
+   * the repository refuses to save
+   */
+  public static final String           ADMINISTRATORS    = "*:/platform/administrators";
+
   private static final String          EXO_PRIVILEGEABLE = "exo:privilegeable";
+
+  private static final String          MANAGER           = "manager";
 
   private static final Log             LOG               = ExoLogger.getLogger(DocumentArrival.class);
 
@@ -65,10 +93,20 @@ public class DocumentArrival {
 
   private final RepositoryService      repositoryService;
 
-  public DocumentArrival(DocumentSpaceGuard guard, ArrivalFailureRecorder recorder, RepositoryService repositoryService) {
+  private final SpaceService           spaceService;
+
+  private final Authenticator          authenticator;
+
+  public DocumentArrival(DocumentSpaceGuard guard,
+                         ArrivalFailureRecorder recorder,
+                         RepositoryService repositoryService,
+                         SpaceService spaceService,
+                         Authenticator authenticator) {
     this.guard = guard;
     this.recorder = recorder;
     this.repositoryService = repositoryService;
+    this.spaceService = spaceService;
+    this.authenticator = authenticator;
   }
 
   /**
@@ -77,7 +115,9 @@ public class DocumentArrival {
   public static DocumentArrival getInstance() {
     return new DocumentArrival(DocumentSpaceGuard.getInstance(),
                                ArrivalFailureRecorder.getInstance(),
-                               CommonsUtils.getService(RepositoryService.class));
+                               CommonsUtils.getService(RepositoryService.class),
+                               CommonsUtils.getService(SpaceService.class),
+                               CommonsUtils.getService(Authenticator.class));
   }
 
   /**
@@ -157,6 +197,131 @@ public class DocumentArrival {
   }
 
   /**
+   * Applies rules to one node, through a fresh system session, at the node's
+   * turn. The node is read by its id and handled only while it still belongs
+   * to the request's space: its own path lies in the space's drive or, for a
+   * trashed or quarantined node, its restore path does; and, when the request
+   * names a path, while the node still lies at or under it, so that a node
+   * moved elsewhere in the drive since its selection is skipped. Without a starting
+   * list it must carry a list of its own, and a guarded request writes only
+   * while that list, null for a node with none, is the expected one. An
+   * arrival step's folder, the one it names or the one the node is stored in,
+   * must lie in the space's drive by its own path: a folder gone, trashed or
+   * moved into another drive leaves the node unwritten, its creator's entry
+   * included, and the caller may then apply a removal step alone. The folder exception
+   * reads the folder the node is stored in, the folder its restore path lies
+   * in, the one it was taken from, for a node directly under the trash home or
+   * the quarantine root. The
+   * rules apply in order, from the starting list or the node's current list;
+   * a list they leave empty becomes {@link #ADMINISTRATORS} alone, every
+   * right, since the repository refuses to save an empty list. The node is
+   * written in one write when the result differs from its current list, a
+   * document kept checked in checked out for it, a node with no list of its
+   * own given one; when the write takes a permission from the node's owner,
+   * CREATOR_ACCESS_REMOVED is logged with the request's source. A read or a
+   * write that fails leaves the node's list as it is, logged at ERROR with its
+   * id; a document kept checked in stays checked out, its checkout committing
+   * on its own.
+   * Nothing is recorded: the caller records a failure as it needs, with the
+   * list read at the node's turn. One window remains: a change committed
+   * between the node's read and its write.
+   *
+   * @param request the node and the rules
+   * @return what was done
+   */
+  public NodeArrivalOutcome handleNode(NodeArrivalRequest request) {
+    String nodeId = request.nodeId();
+    Space space = request.space();
+    Map<String, List<String>> current = null;
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      ExtendedSession session = (ExtendedSession) systemProvider.getSession(request.workspace(),
+                                                                            repositoryService.getCurrentRepository());
+      ExtendedNode node;
+      String owner;
+      Map<String, List<String>> list;
+      try {
+        try {
+          node = (ExtendedNode) session.getNodeByIdentifier(nodeId);
+        } catch (ItemNotFoundException e) {
+          LOG.debug("Node {} is gone before its turn", nodeId);
+          return NodeArrivalOutcome.of(NodeArrivalStatus.GONE, null);
+        }
+        if (!guard.getDriveRoot(space).equals(guard.getStoredDriveRoot(node))) {
+          LOG.debug("Node {} no longer belongs to space {} and is skipped", nodeId, space.getSpaceId());
+          return NodeArrivalOutcome.of(NodeArrivalStatus.MOVED_OUT, null);
+        }
+        if (request.underPath() != null && !isAtOrBelow(node.getPath(), request.underPath())) {
+          LOG.debug("Node {} left the path {} before its turn and is skipped", nodeId, request.underPath());
+          return NodeArrivalOutcome.of(NodeArrivalStatus.MOVED_OUT, null);
+        }
+        current = guard.getAccessList(node);
+        if (current == null && request.startingList() == null) {
+          LOG.debug("Node {} carries no access list of its own and is skipped", nodeId);
+          return NodeArrivalOutcome.of(NodeArrivalStatus.NO_LIST, null);
+        }
+        if (request.guarded() && !isSameList(current, request.expectedList())) {
+          LOG.debug("Node {} holds another list than the expected one and is not written", nodeId);
+          return NodeArrivalOutcome.of(NodeArrivalStatus.CHANGED, current);
+        }
+        owner = node.getACL().getOwner();
+        String parentPath = guard.getStoredParentPath(node);
+        ExtendedNode parent = parentPath != null && session.itemExists(parentPath) ? (ExtendedNode) session.getItem(parentPath)
+                                                                                   : null;
+        List<Map<String, List<String>>> folderEntries = getFolderEntries(session, parent, request);
+        if (folderEntries == null) {
+          LOG.debug("The folder an arrival step merges into node {} is gone or lies outside the drive of space {}",
+                    nodeId,
+                    space.getSpaceId());
+          return NodeArrivalOutcome.of(NodeArrivalStatus.FOLDER_OUTSIDE, current);
+        }
+        list = applySteps(owner, request.startingList() == null ? current : request.startingList(), parent, folderEntries, request);
+      } catch (Exception e) {
+        LOG.error("Node {} of space {} could not be read, it is left as it is", nodeId, space.getSpaceId(), e);
+        return NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, current);
+      }
+      if (isSameList(list, current)) {
+        return NodeArrivalOutcome.of(NodeArrivalStatus.UNCHANGED, current);
+      }
+      writeAccessList(node, list);
+      boolean ownerLostPermission = removesOwnerPermission(current == null ? Map.of() : current, list, owner);
+      if (ownerLostPermission) {
+        SpaceSecurityAudit.creatorAccessRemoved(space.getSpaceId(), nodeId, owner, request.source());
+      }
+      return new NodeArrivalOutcome(NodeArrivalStatus.WRITTEN, current, ownerLostPermission);
+    } catch (Exception e) {
+      LOG.error("Node {} of space {}: its access list could not be written, it is left as it is", nodeId, space.getSpaceId(), e);
+      return NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, current);
+    } finally {
+      systemProvider.close();
+    }
+  }
+
+  /**
+   * Tells whether a node's own list shows the space keeps it, as a restore
+   * from the trash or the quarantine reads a node it brings back: an entry for
+   * the managers, or for every membership, of the space's group gives every
+   * right.
+   *
+   * @param accessList a node's own list, null when it has none
+   * @param space the space
+   * @return true when the list gives the space's managers every right
+   */
+  public boolean isKeptBySpace(Map<String, List<String>> accessList, Space space) {
+    if (accessList == null) {
+      return false;
+    }
+    List<String> everyRight = Arrays.asList(PermissionType.ALL);
+    for (String type : new String[] { MANAGER, MembershipEntry.ANY_TYPE }) {
+      List<String> granted = accessList.get(type + ":" + space.getGroupId());
+      if (granted != null && granted.containsAll(everyRight)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Removes the owner's entries the parent's own list does not grant them, then
    * merges the destination folder's entries, as a node's list then reads.
    *
@@ -172,8 +337,23 @@ public class DocumentArrival {
                                                 Map<String, List<String>> parentList,
                                                 String parentOwner,
                                                 Map<String, List<String>> folderEntries) {
-    Map<String, List<String>> list = new LinkedHashMap<>();
-    node.forEach((identity, permissions) -> list.put(identity, new ArrayList<>(permissions)));
+    return merged(withoutOwner(node, owner, parentList, parentOwner), folderEntries);
+  }
+
+  /**
+   * Removes the owner's entries the parent's own list does not grant them.
+   *
+   * @param node the node's list
+   * @param owner the node's owner
+   * @param parentList the parent's own list, null when it has none
+   * @param parentOwner the parent's owner
+   * @return a new list without them
+   */
+  static Map<String, List<String>> withoutOwner(Map<String, List<String>> node,
+                                                String owner,
+                                                Map<String, List<String>> parentList,
+                                                String parentOwner) {
+    Map<String, List<String>> list = copy(node);
     List<String> ownerPermissions = list.get(owner);
     if (ownerPermissions != null) {
       List<String> granted = parentList == null || owner.equals(parentOwner) ? List.of()
@@ -183,11 +363,37 @@ public class DocumentArrival {
         list.remove(owner);
       }
     }
-    folderEntries.forEach((identity, permissions) -> {
-      List<String> merged = list.computeIfAbsent(identity, key -> new ArrayList<>());
-      permissions.stream().filter(permission -> !merged.contains(permission)).forEach(merged::add);
-    });
     return list;
+  }
+
+  /**
+   * Tells whether the owner of a node the space keeps keeps their entry: they
+   * are still a member of the space, read again at each call, and no other
+   * entry of the list matches them, through a membership they hold, read
+   * through the organization's caches, or any.
+   */
+  boolean keepsMember(Space space, String owner, Map<String, List<String>> list) throws Exception {
+    if (!spaceService.isMember(space.getId(), owner)) {
+      return false;
+    }
+    Identity identity = null;
+    for (String entry : list.keySet()) {
+      if (entry.equals(owner)) {
+        continue;
+      }
+      if (IdentityConstants.ANY.equals(entry)) {
+        return false;
+      }
+      if (entry.indexOf(':') >= 0) {
+        if (identity == null) {
+          identity = authenticator.createIdentity(owner);
+        }
+        if (identity.isMemberOf(MembershipEntry.parse(entry))) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   private void handle(String workspace,
@@ -260,6 +466,9 @@ public class DocumentArrival {
     if (!node.isCheckedOut()) {
       node.checkout();
     }
+    if (!node.isNodeType(EXO_PRIVILEGEABLE)) {
+      node.addMixin(EXO_PRIVILEGEABLE);
+    }
     Map<String, String[]> permissions = new LinkedHashMap<>();
     list.forEach((identity, granted) -> permissions.put(identity, granted.toArray(new String[0])));
     node.setPermissions(permissions);
@@ -308,6 +517,99 @@ public class DocumentArrival {
       ids.add(((ExtendedNode) nodes.nextNode()).getIdentifier());
     }
     return ids;
+  }
+
+  /**
+   * Reads the entries each arrival step merges: those of the folder it names,
+   * or of the folder the node is stored in, while that folder lies in the
+   * space's drive by its own path.
+   *
+   * @return the entries by step, null for a step that merges none; null when
+   *         a folder is gone or lies outside the drive
+   */
+  private List<Map<String, List<String>>> getFolderEntries(ExtendedSession session,
+                                                           ExtendedNode parent,
+                                                           NodeArrivalRequest request) throws RepositoryException {
+    String drive = guard.getDriveRoot(request.space());
+    List<Map<String, List<String>>> entries = new ArrayList<>();
+    for (NodeArrivalStep step : request.steps()) {
+      if (step.rule() != NodeArrivalRule.ARRIVAL) {
+        entries.add(null);
+        continue;
+      }
+      ExtendedNode folder = step.folderId() == null ? parent : getFolder(session, step.folderId());
+      if (folder == null || !drive.equals(guard.getDriveRootOf(folder.getPath()))) {
+        return null; // NOSONAR no step is applied when one of them has no folder to merge
+      }
+      entries.add(getEntries(folder));
+    }
+    return entries;
+  }
+
+  private ExtendedNode getFolder(ExtendedSession session, String folderId) throws RepositoryException {
+    try {
+      return (ExtendedNode) session.getNodeByIdentifier(folderId);
+    } catch (ItemNotFoundException e) {
+      return null;
+    }
+  }
+
+  private Map<String, List<String>> applySteps(String owner,
+                                               Map<String, List<String>> start,
+                                               ExtendedNode parent,
+                                               List<Map<String, List<String>>> folderEntries,
+                                               NodeArrivalRequest request) throws Exception {
+    Map<String, List<String>> parentList = parent == null ? null : guard.getAccessList(parent);
+    String parentOwner = parent == null ? null : parent.getACL().getOwner();
+    Map<String, List<String>> list = copy(start);
+    for (int i = 0; i < request.steps().size(); i++) {
+      NodeArrivalStep step = request.steps().get(i);
+      list = switch (step.rule()) {
+      case ARRIVAL -> merged(withoutOwner(list, owner, parentList, parentOwner), folderEntries.get(i));
+      case REMOVAL -> withoutOwner(list, owner, parentList, parentOwner);
+      case MEMBER_KEEP -> list.containsKey(owner) && keepsMember(request.space(), owner, list) ? list
+                                                                                               : withoutOwner(list,
+                                                                                                              owner,
+                                                                                                              parentList,
+                                                                                                              parentOwner);
+      };
+    }
+    if (list.isEmpty()) {
+      list.put(ADMINISTRATORS, new ArrayList<>(Arrays.asList(PermissionType.ALL)));
+    }
+    return list;
+  }
+
+  private static Map<String, List<String>> merged(Map<String, List<String>> list, Map<String, List<String>> folderEntries) {
+    Map<String, List<String>> merged = copy(list);
+    folderEntries.forEach((identity, permissions) -> {
+      List<String> held = merged.computeIfAbsent(identity, key -> new ArrayList<>());
+      permissions.stream().filter(permission -> !held.contains(permission)).forEach(held::add);
+    });
+    return merged;
+  }
+
+  private static Map<String, List<String>> copy(Map<String, List<String>> list) {
+    Map<String, List<String>> copy = new LinkedHashMap<>();
+    list.forEach((identity, permissions) -> copy.put(identity, new ArrayList<>(permissions)));
+    return copy;
+  }
+
+  /**
+   * Compares two lists identity by identity, whatever the order of their
+   * permissions
+   */
+  private static boolean isSameList(Map<String, List<String>> first, Map<String, List<String>> second) {
+    return Objects.equals(asSets(first), asSets(second));
+  }
+
+  private static Map<String, Set<String>> asSets(Map<String, List<String>> list) {
+    if (list == null) {
+      return null; // NOSONAR a node with no list of its own is told apart from an empty list
+    }
+    Map<String, Set<String>> sets = new HashMap<>();
+    list.forEach((identity, permissions) -> sets.put(identity, new HashSet<>(permissions)));
+    return sets;
   }
 
   private static Map<String, List<String>> getEntries(ExtendedNode node) throws RepositoryException {

@@ -28,6 +28,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,8 +47,12 @@ import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
+import org.exoplatform.services.security.Authenticator;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.BaseWCMTestCase;
 import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -69,6 +74,12 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
 
   private static final String         SOURCE      = "/ArrivalSource";
 
+  private static final String         OTHER_DRIVE = "/Groups/spaces/arrivalother";
+
+  private static final String         TRASH       = "/Trash";
+
+  private static final String         QUARANTINE  = "/Quarantine";
+
   private static final List<String>   ALL         = Arrays.asList(PermissionType.ALL);
 
   private DocumentSpaceGuard          guard;
@@ -76,6 +87,12 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
   private DocumentSpaceGuard          reader;
 
   private ArrivalFailureRecorder      recorder;
+
+  private SpaceService                spaceService;
+
+  private Authenticator               authenticator;
+
+  private TrashService                trashService;
 
   private Space                       space;
 
@@ -99,11 +116,19 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
                                        repositoryService));
     reader = new DocumentSpaceGuard(null, null, nodeHierarchyCreator, null, null, repositoryService);
     recorder = mock(ArrivalFailureRecorder.class);
+    spaceService = mock(SpaceService.class);
+    authenticator = mock(Authenticator.class);
+    trashService = container.getComponentInstanceOfType(TrashService.class);
     space = mock(Space.class);
     when(space.getSpaceId()).thenReturn(3L);
+    when(space.getId()).thenReturn("3");
     when(space.getGroupId()).thenReturn("/spaces/arrivalsales");
     remove(SOURCE);
     remove(DRIVE);
+    remove(OTHER_DRIVE);
+    remove(TRASH);
+    remove(QUARANTINE);
+    folder(TRASH, null);
     folder(DESTINATION,
            list("manager:/spaces/arrivalsales", ALL, "*:/spaces/arrivalsales", List.of("read"), "*:/platform/administrators", ALL));
     folder(SOURCE, list("john", ALL, "marry", ALL, "*:/platform/administrators", ALL));
@@ -122,6 +147,9 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     applySystemSession();
     remove(SOURCE);
     remove(DRIVE);
+    remove(OTHER_DRIVE);
+    remove(TRASH);
+    remove(QUARANTINE);
     session.logout();
     super.tearDown();
   }
@@ -241,7 +269,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     String folderId = created("john", SOURCE + "/%", list("john", ALL));
     moveIntoDestination("%");
     List<String> selected = new ArrayList<>();
-    DocumentArrival arrival = new DocumentArrival(guard, recorder, repositoryService) {
+    DocumentArrival arrival = new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator) {
       @Override
       List<String> select(ExtendedSession session, String arrivingPath) throws RepositoryException {
         List<String> selection = super.select(session, arrivingPath);
@@ -323,7 +351,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     String failingId = created("john", SOURCE + "/folder/failing", list("john", ALL, "james", List.of("read")));
     moveIntoDestination("folder");
     String destinationId = ((ExtendedNode) session.getItem(DESTINATION)).getIdentifier();
-    DocumentArrival arrival = new DocumentArrival(guard, recorder, repositoryService) {
+    DocumentArrival arrival = new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator) {
       @Override
       void writeAccessList(ExtendedNode node, Map<String, List<String>> list) throws RepositoryException {
         if (node.getIdentifier().equals(failingId)) {
@@ -356,7 +384,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     created("john", SOURCE + "/folder/sub", null);
     created("john", SOURCE + "/folder/sub/child", list("john", ALL, "james", List.of("read")));
     moveIntoDestination("folder");
-    DocumentArrival arrival = new DocumentArrival(guard, recorder, repositoryService) {
+    DocumentArrival arrival = new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator) {
       @Override
       List<String> select(ExtendedSession session, String arrivingPath) throws RepositoryException {
         throw new RepositoryException("selection");
@@ -379,7 +407,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     String folderId = created("john", SOURCE + "/folder", list("john", ALL));
     moveIntoDestination("folder");
     String destinationId = ((ExtendedNode) session.getItem(DESTINATION)).getIdentifier();
-    DocumentArrival arrival = new DocumentArrival(guard, recorder, repositoryService) {
+    DocumentArrival arrival = new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator) {
       @Override
       List<String> select(ExtendedSession session, String arrivingPath) throws RepositoryException {
         throw new RepositoryException("selection");
@@ -410,8 +438,437 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     verify(recorder, never()).record(any());
   }
 
+  /**
+   * The retry's arrival on one node, with its current parent: the creator's
+   * entry goes, the parent's entries are merged, and the audit line names the
+   * request's source. Mutant: the line logged with the arrival's source.
+   */
+  public void testHandleNodeAppliesTheArrivalWithTheNodesCurrentParent() throws Exception {
+    String id = placed("john", "doc", list("john", ALL, "james", List.of("read")));
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+
+    assertEquals(merged(list("james", List.of("read")), accessList(DESTINATION)), accessList(DESTINATION + "/doc"));
+    assertEquals(new NodeArrivalOutcome(NodeArrivalStatus.WRITTEN, list("john", ALL, "james", List.of("read")), true), outcome);
+    assertEquals(List.of("event=CREATOR_ACCESS_REMOVED space=3 document=" + id + " user=john source=retry"), auditLines());
+  }
+
+  /**
+   * An arrival step naming a folder, a restore's kept ancestor, takes that
+   * folder's entries, not the parent's. Mutant: the folder id ignored.
+   */
+  public void testAnArrivalStepTakesTheEntriesOfTheFolderItNames() throws Exception {
+    folder(DRIVE + "/Documents/kept", list("*:/spaces/arrivalsales", ALL, "*:/platform/administrators", ALL));
+    String keptId = ((ExtendedNode) session.getItem(DRIVE + "/Documents/kept")).getIdentifier();
+    String id = placed("john", "doc", list("john", ALL));
+
+    newArrival().handleNode(request(id, NodeArrivalStep.arrival(keptId), DocumentArrival.SOURCE_ARRIVAL));
+
+    assertEquals(accessList(DRIVE + "/Documents/kept"), accessList(DESTINATION + "/doc"));
+  }
+
+  /**
+   * A write that takes nothing from the owner logs no removal. Mutant: the
+   * line logged on every write.
+   */
+  public void testAnArrivalThatTakesNothingFromTheOwnerLogsNoRemoval() throws Exception {
+    String id = placed("john", "doc", list("james", List.of("read"), "*:/platform/administrators", ALL));
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+
+    assertEquals(NodeArrivalStatus.WRITTEN, outcome.status());
+    assertFalse(outcome.ownerLostPermission());
+    assertEquals(List.of(), auditLines());
+  }
+
+  /**
+   * A removal merges nothing, keeps what the parent's own list grants the
+   * creator, and a list it leaves empty holds the platform administrators
+   * alone. Mutants: the folder's entries merged; the empty list written,
+   * which the repository refuses.
+   */
+  public void testARemovalMergesNothingAndNeverLeavesTheListEmpty() throws Exception {
+    String sharedId = placed("john", "shared", list("john", ALL, "james", List.of("read")));
+    String aloneId = placed("john", "alone", list("john", ALL));
+    created("marry", SOURCE + "/request", list("marry", ALL, "john", ALL));
+    String attachmentId = created("john", SOURCE + "/request/attachment", list("john", ALL));
+    moveIntoDestination("request");
+    folder(DESTINATION + "/request", list("marry", ALL, "john", List.of("read")));
+
+    newArrival().handleNode(request(sharedId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RESTORE));
+    NodeArrivalOutcome alone = newArrival().handleNode(request(aloneId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RESTORE));
+    newArrival().handleNode(request(attachmentId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RESTORE));
+
+    assertEquals(list("james", List.of("read")), accessList(DESTINATION + "/shared"));
+    assertEquals(NodeArrivalStatus.WRITTEN, alone.status());
+    assertEquals(list(DocumentArrival.ADMINISTRATORS, ALL), accessList(DESTINATION + "/alone"));
+    assertEquals(list("john", List.of("read")), accessList(DESTINATION + "/request/attachment"));
+  }
+
+  /**
+   * 480367: a creator still a member whom no other entry of the list matches
+   * keeps their entry, a group they do not belong to matching nothing, and
+   * nothing is written or logged. Mutants: the membership not read; any group
+   * entry taken for a match.
+   */
+  public void testAMemberWhomNoOtherEntryMatchesKeepsTheirEntry() throws Exception {
+    Map<String, List<String>> held = list("john", ALL, "james", List.of("read"), "*:/spaces/other", List.of("read"));
+    String id = placed("john", "doc", held);
+    when(spaceService.isMember("3", "john")).thenReturn(true);
+    when(authenticator.createIdentity("john")).thenReturn(identity("john", "member:/platform/users", "member:/spaces/arrivalsales"));
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_UPGRADE));
+
+    assertEquals(NodeArrivalStatus.UNCHANGED, outcome.status());
+    assertEquals(held, accessList(DESTINATION + "/doc"));
+    assertEquals(List.of(), auditLines());
+  }
+
+  /**
+   * Another entry matching the member, through a membership they hold, the
+   * group's any type included, or any, leaves them access: their entry goes.
+   * Mutants: membership entries not matched; any not matched.
+   */
+  public void testAMemberAnotherEntryMatchesLosesTheirEntry() throws Exception {
+    String byGroupId = placed("john", "group", list("john", ALL, "*:/spaces/arrivalsales", List.of("read")));
+    String byAnyId = placed("john", "any", list("john", ALL, "any", List.of("read")));
+    when(spaceService.isMember("3", "john")).thenReturn(true);
+    when(authenticator.createIdentity("john")).thenReturn(identity("john", "member:/spaces/arrivalsales"));
+
+    newArrival().handleNode(request(byGroupId, NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_UPGRADE));
+    newArrival().handleNode(request(byAnyId, NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_UPGRADE));
+
+    assertEquals(list("*:/spaces/arrivalsales", List.of("read")), accessList(DESTINATION + "/group"));
+    assertEquals(list("any", List.of("read")), accessList(DESTINATION + "/any"));
+    assertEquals(List.of("event=CREATOR_ACCESS_REMOVED space=3 document=" + byGroupId + " user=john source=upgrade",
+                         "event=CREATOR_ACCESS_REMOVED space=3 document=" + byAnyId + " user=john source=upgrade"),
+                 auditLines());
+  }
+
+  /**
+   * A creator no longer a member loses their entry, whatever the rest of the
+   * list. Mutant: the membership not read, every creator kept.
+   */
+  public void testACreatorNoLongerAMemberLosesTheirEntry() throws Exception {
+    String id = placed("john", "doc", list("john", ALL, "james", List.of("read")));
+    when(spaceService.isMember("3", "john")).thenReturn(false);
+
+    newArrival().handleNode(request(id, NodeArrivalStep.memberKeep(), DocumentArrival.SOURCE_UPGRADE));
+
+    assertEquals(list("james", List.of("read")), accessList(DESTINATION + "/doc"));
+  }
+
+  public void testANodeGoneBeforeItsTurnIsGone() throws Exception {
+    String id = placed("john", "doc", list("john", ALL));
+    remove(DESTINATION + "/doc");
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RETRY));
+
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.GONE, null), outcome);
+  }
+
+  /**
+   * A node now in another space's drive no longer belongs to the space and is
+   * left as it is. Mutant: the drive not checked.
+   */
+  public void testANodeInAnotherSpacesDriveIsMovedOut() throws Exception {
+    folder(OTHER_DRIVE + "/Documents", list("*:/platform/administrators", ALL));
+    String id = created("john", SOURCE + "/doc", list("john", ALL));
+    session.getWorkspace().move(SOURCE + "/doc", OTHER_DRIVE + "/Documents/doc");
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RETRY));
+
+    assertEquals(NodeArrivalStatus.MOVED_OUT, outcome.status());
+    assertEquals(list("john", ALL), accessList(OTHER_DRIVE + "/Documents/doc"));
+  }
+
+  /**
+   * A trashed node belongs to the space its restore path leads to. Mutant:
+   * the node's own path read, the trash lying outside every drive.
+   */
+  public void testATrashedNodeBelongsToTheSpaceItsRestorePathLeadsTo() throws Exception {
+    String insideId = placed("john", "doc", list("john", ALL, "james", List.of("read")));
+    String outsideId = created("john", SOURCE + "/other", list("john", ALL));
+    trashService.moveToTrash((Node) session.getItem(DESTINATION + "/doc"), sessionProvider, 0);
+    trashService.moveToTrash((Node) session.getItem(SOURCE + "/other"), sessionProvider, 0);
+    session.save();
+
+    NodeArrivalOutcome inside = newArrival().handleNode(request(insideId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_UPGRADE));
+    NodeArrivalOutcome outside = newArrival().handleNode(request(outsideId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_UPGRADE));
+
+    assertEquals(NodeArrivalStatus.WRITTEN, inside.status());
+    assertEquals(list("james", List.of("read")), accessList(TRASH + "/doc"));
+    assertEquals(NodeArrivalStatus.MOVED_OUT, outside.status());
+    assertEquals(list("john", ALL), accessList(TRASH + "/other"));
+  }
+
+  /**
+   * A node with no list of its own is skipped, unless a starting list is
+   * given, which it then takes as a list of its own. Mutants: the starting
+   * list ignored; the node left without exo:privilegeable.
+   */
+  public void testANodeWithNoListOfItsOwnIsSkippedUnlessAStartingListIsGiven() throws Exception {
+    String skippedId = placed("john", "skipped", null);
+    String givenId = placed("john", "given", null);
+    Map<String, List<String>> before = list("james", List.of("read"), "*:/platform/administrators", ALL);
+
+    NodeArrivalOutcome skipped = newArrival().handleNode(request(skippedId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RETRY));
+    NodeArrivalOutcome given = newArrival().handleNode(new NodeArrivalRequest(COLLABORATION_WS,
+                                                                              givenId,
+                                                                              space,
+                                                                              null,
+                                                                              List.of(),
+                                                                              DocumentArrival.SOURCE_RETRY,
+                                                                              before,
+                                                                              true,
+                                                                              null));
+
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.NO_LIST, null), skipped);
+    assertNull(accessList(DESTINATION + "/skipped"));
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.WRITTEN, null), given);
+    assertEquals(before, accessList(DESTINATION + "/given"));
+  }
+
+  /**
+   * A guarded write is made only while the node holds the expected list,
+   * whatever the order of its permissions. Mutants: the guard ignored; the
+   * lists compared in order.
+   */
+  public void testAGuardedWriteNeedsTheExpectedList() throws Exception {
+    String changedId = placed("john", "changed", list("john", ALL, "james", List.of("read")));
+    String expectedId = placed("john", "expected", list("john", ALL, "james", List.of("read")));
+    List<String> reversed = new ArrayList<>(ALL);
+    Collections.reverse(reversed);
+
+    NodeArrivalOutcome changed = newArrival().handleNode(guarded(changedId, list("john", ALL)));
+    NodeArrivalOutcome expected = newArrival().handleNode(guarded(expectedId, list("john", reversed, "james", List.of("read"))));
+
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.CHANGED, list("john", ALL, "james", List.of("read"))), changed);
+    assertEquals(list("john", ALL, "james", List.of("read")), accessList(DESTINATION + "/changed"));
+    assertEquals(NodeArrivalStatus.WRITTEN, expected.status());
+    assertEquals(list("james", List.of("read")), accessList(DESTINATION + "/expected"));
+  }
+
+  /**
+   * The rules start from the given list and apply in order: a removal after
+   * an arrival keeps the entries the arrival merged. Mutants: the node's
+   * current list used; only the last step applied.
+   */
+  public void testTheStepsApplyInOrderFromTheStartingList() throws Exception {
+    String id = placed("john", "doc", list("john", ALL));
+
+    newArrival().handleNode(new NodeArrivalRequest(COLLABORATION_WS,
+                                                   id,
+                                                   space,
+                                                   null,
+                                                   List.of(NodeArrivalStep.arrival(null), NodeArrivalStep.removal()),
+                                                   DocumentArrival.SOURCE_RETRY,
+                                                   list("john", ALL, "james", List.of("read")),
+                                                   false,
+                                                   null));
+
+    assertEquals(merged(list("james", List.of("read")), accessList(DESTINATION)), accessList(DESTINATION + "/doc"));
+  }
+
+  /**
+   * A read that fails, a folder that cannot be read, or a write that fails
+   * leaves the node as it is and records nothing; the outcome gives back the
+   * list read at the node's turn. Mutant: the list read after the failed
+   * write given back.
+   */
+  public void testAFailureLeavesTheNodeAndRecordsNothing() throws Exception {
+    String readId = placed("john", "read", list("john", ALL));
+    String folderId = placed("john", "folder", list("john", ALL));
+    String writeId = placed("john", "write", list("john", ALL, "james", List.of("read")));
+    doThrow(new RepositoryException("read failure")).when(guard).getAccessList(argThat(node -> pathOf(node).endsWith("/read")));
+    doThrow(new RepositoryException("folder failure")).when(guard)
+                                                      .getStoredParentPath(argThat(node -> pathOf(node).endsWith("/folder")));
+    DocumentArrival arrival = new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator) {
+      @Override
+      void writeAccessList(ExtendedNode node, Map<String, List<String>> list) throws RepositoryException {
+        node.setPermissions(permissions(list));
+        throw new RepositoryException("write failure");
+      }
+    };
+
+    NodeArrivalOutcome read = arrival.handleNode(request(readId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RETRY));
+    NodeArrivalOutcome folder = arrival.handleNode(request(folderId, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+    NodeArrivalOutcome write = arrival.handleNode(request(writeId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RETRY));
+
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, null), read);
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, list("john", ALL)), folder);
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, list("john", ALL, "james", List.of("read"))), write);
+    assertEquals(list("john", ALL, "james", List.of("read")), accessList(DESTINATION + "/write"));
+    assertEquals(List.of(), auditLines());
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * The trash home unreadable, a trashed node cannot be told from one moved
+   * out of the space: the node fails, and a node in the drive is still
+   * handled. Mutant: the unreadable trash home taken for no trash, the
+   * trashed node reported moved out, which the retry would clear.
+   */
+  public void testATrashedNodeFailsWhenTheTrashHomeCannotBeRead() throws Exception {
+    String trashedId = placed("john", "trashed", list("john", ALL, "james", List.of("read")));
+    String inDriveId = placed("john", "doc", list("john", ALL, "james", List.of("read")));
+    trashService.moveToTrash((Node) session.getItem(DESTINATION + "/trashed"), sessionProvider, 0);
+    session.save();
+    TrashService unreadable = mock(TrashService.class);
+    when(unreadable.isInTrash(any())).thenAnswer(invocation -> pathOf(invocation.getArgument(0)).startsWith(TRASH + "/"));
+    DocumentSpaceGuard blind = new DocumentSpaceGuard(null,
+                                                      null,
+                                                      container.getComponentInstanceOfType(NodeHierarchyCreator.class),
+                                                      null,
+                                                      unreadable,
+                                                      repositoryService);
+    DocumentArrival arrival = new DocumentArrival(blind, recorder, repositoryService, spaceService, authenticator);
+
+    NodeArrivalOutcome trashed = arrival.handleNode(request(trashedId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_UPGRADE));
+    NodeArrivalOutcome inDrive = arrival.handleNode(request(inDriveId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_UPGRADE));
+
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, null), trashed);
+    assertEquals(list("john", ALL, "james", List.of("read")), accessList(TRASH + "/trashed"));
+    assertEquals(NodeArrivalStatus.WRITTEN, inDrive.status());
+  }
+
+  /**
+   * A node a restore selected below the restored one, moved elsewhere in the
+   * drive since, is skipped and keeps its entry; one still under it is
+   * handled. Mutant: the request's path ignored.
+   */
+  public void testANodeThatLeftTheRequestsPathIsSkipped() throws Exception {
+    created("john", SOURCE + "/restored", list("john", ALL));
+    String stayedId = created("john", SOURCE + "/restored/stayed", list("john", ALL, "james", List.of("read")));
+    String leftId = created("john", SOURCE + "/restored/left", list("john", ALL, "james", List.of("read")));
+    moveIntoDestination("restored");
+    session.getWorkspace().move(DESTINATION + "/restored/left", DESTINATION + "/left");
+
+    NodeArrivalOutcome stayed = newArrival().handleNode(underRestored(stayedId));
+    NodeArrivalOutcome left = newArrival().handleNode(underRestored(leftId));
+
+    assertEquals(NodeArrivalStatus.WRITTEN, stayed.status());
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.MOVED_OUT, null), left);
+    assertEquals(list("john", ALL, "james", List.of("read")), accessList(DESTINATION + "/left"));
+  }
+
+  /**
+   * The folder an arrival step names, gone, trashed or moved into another
+   * space's drive since, is not merged: the node is left unwritten. Mutants:
+   * the folder's drive not checked (another space's groups merged); the
+   * folder read by its restore path (the trash's entries merged); a gone
+   * folder failing the node.
+   */
+  public void testAnArrivalStepWhoseFolderLeftTheDriveWritesNothing() throws Exception {
+    folder(DRIVE + "/Documents/gone", null);
+    folder(DRIVE + "/Documents/trashed", null);
+    folder(DRIVE + "/Documents/moved", null);
+    folder(OTHER_DRIVE + "/Documents", list("*:/spaces/arrivalother", ALL, "*:/platform/administrators", ALL));
+    String goneId = ((ExtendedNode) session.getItem(DRIVE + "/Documents/gone")).getIdentifier();
+    String trashedId = ((ExtendedNode) session.getItem(DRIVE + "/Documents/trashed")).getIdentifier();
+    String movedId = ((ExtendedNode) session.getItem(DRIVE + "/Documents/moved")).getIdentifier();
+    remove(DRIVE + "/Documents/gone");
+    trashService.moveToTrash((Node) session.getItem(DRIVE + "/Documents/trashed"), sessionProvider, 0);
+    session.save();
+    session.getWorkspace().move(DRIVE + "/Documents/moved", OTHER_DRIVE + "/Documents/moved");
+    String id = placed("john", "doc", list("john", ALL));
+
+    for (String folderId : List.of(goneId, trashedId, movedId)) {
+      NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(folderId), DocumentArrival.SOURCE_RETRY));
+
+      assertEquals(folderId, NodeArrivalOutcome.of(NodeArrivalStatus.FOLDER_OUTSIDE, list("john", ALL)), outcome);
+    }
+    assertEquals(list("john", ALL), accessList(DESTINATION + "/doc"));
+  }
+
+  /**
+   * A node trashed on its own sits directly under the trash home, whose list
+   * names only the platform administrators: the folder it was taken from, at
+   * its restore path, gives the folder exception, and an arrival naming no
+   * folder merges that folder's entries; a folder no longer there grants
+   * nothing. Mutant: the trash home read as the node's folder.
+   */
+  public void testANodeDirectlyUnderTheTrashReadsTheFolderItWasTakenFrom() throws Exception {
+    folder(TRASH, list("*:/platform/administrators", ALL));
+    created("marry", SOURCE + "/request", list("marry", ALL, "john", ALL));
+    String removedId = created("john", SOURCE + "/request/removed", list("john", ALL));
+    String mergedId = created("john", SOURCE + "/request/merged", list("john", ALL));
+    created("marry", SOURCE + "/gone", list("marry", ALL, "john", ALL));
+    String orphanId = created("john", SOURCE + "/gone/orphan", list("john", ALL));
+    moveIntoDestination("request");
+    moveIntoDestination("gone");
+    folder(DESTINATION + "/request", list("marry", ALL, "john", List.of("read")));
+    for (String path : List.of("/request/removed", "/request/merged", "/gone/orphan")) {
+      trashService.moveToTrash((Node) session.getItem(DESTINATION + path), sessionProvider, 0);
+      session.save();
+    }
+    remove(DESTINATION + "/gone");
+
+    newArrival().handleNode(request(removedId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_UPGRADE));
+    newArrival().handleNode(request(mergedId, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+    newArrival().handleNode(request(orphanId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_UPGRADE));
+
+    assertEquals(list("john", List.of("read")), accessList(TRASH + "/removed"));
+    assertEquals(list("john", List.of("read"), "marry", ALL), accessList(TRASH + "/merged"));
+    assertEquals(list(DocumentArrival.ADMINISTRATORS, ALL), accessList(TRASH + "/orphan"));
+  }
+
+  /**
+   * An arrival naming no folder merges the folder the node is stored in only
+   * while that folder lies in the drive: a node inside a trashed folder is
+   * left unwritten. Mutant: the drive checked for a named folder only.
+   */
+  public void testAnArrivalNamingNoFolderInsideATrashedFolderWritesNothing() throws Exception {
+    created("john", SOURCE + "/trashedFolder", list("john", ALL));
+    String id = created("john", SOURCE + "/trashedFolder/doc", list("john", ALL, "james", List.of("read")));
+    moveIntoDestination("trashedFolder");
+    trashService.moveToTrash((Node) session.getItem(DESTINATION + "/trashedFolder"), sessionProvider, 0);
+    session.save();
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+
+    assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.FOLDER_OUTSIDE, list("john", ALL, "james", List.of("read"))), outcome);
+    assertEquals(list("john", ALL, "james", List.of("read")), accessList(TRASH + "/trashedFolder/doc"));
+  }
+
+  /**
+   * A node directly under the quarantine root reads the folder its restore
+   * path lies in, the one it was taken from, as one directly under the trash
+   * home does. Mutant: the quarantine
+   * root not recognised, the node's quarantine path read.
+   */
+  public void testANodeDirectlyUnderTheQuarantineReadsTheFolderItWasTakenFrom() throws Exception {
+    folder(QUARANTINE, list("john", ALL, "*:/platform/administrators", ALL));
+    created("marry", SOURCE + "/request", list("marry", ALL, "john", ALL));
+    moveIntoDestination("request");
+    folder(DESTINATION + "/request", list("marry", ALL, "john", List.of("read")));
+    String id = created("john", QUARANTINE + "/attachment", list("john", ALL));
+    Node quarantined = (Node) session.getItem(QUARANTINE + "/attachment");
+    quarantined.addMixin("exo:restoreLocation");
+    quarantined.setProperty("exo:restorePath", DESTINATION + "/request/attachment");
+    quarantined.setProperty("exo:restoreWorkspace", COLLABORATION_WS);
+    session.save();
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.removal(), DocumentArrival.SOURCE_UPGRADE));
+
+    assertEquals(NodeArrivalStatus.WRITTEN, outcome.status());
+    assertEquals(list("john", List.of("read")), accessList(QUARANTINE + "/attachment"));
+  }
+
+  private NodeArrivalRequest underRestored(String id) {
+    return new NodeArrivalRequest(COLLABORATION_WS,
+                                  id,
+                                  space,
+                                  DESTINATION + "/restored",
+                                  List.of(NodeArrivalStep.removal()),
+                                  DocumentArrival.SOURCE_RESTORE,
+                                  null,
+                                  false,
+                                  null);
+  }
+
   private DocumentArrival newArrival() {
-    return new DocumentArrival(guard, recorder, repositoryService);
+    return new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator);
   }
 
   /**
@@ -419,7 +876,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
    * stands in for a failing statement would pass a pin on the result alone.
    */
   private DocumentArrival arrivalRecordingTheSelection(List<String> selected) {
-    return new DocumentArrival(guard, recorder, repositoryService) {
+    return new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator) {
       @Override
       List<String> select(ExtendedSession session, String arrivingPath) throws RepositoryException {
         List<String> selection = super.select(session, arrivingPath);
@@ -430,7 +887,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
   }
 
   private DocumentArrival arrivalChangingNodesAfterTheSelection(Consumer<Session> change) {
-    return new DocumentArrival(guard, recorder, repositoryService) {
+    return new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator) {
       @Override
       List<String> select(ExtendedSession session, String arrivingPath) throws RepositoryException {
         List<String> selection = super.select(session, arrivingPath);
@@ -468,6 +925,36 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     } finally {
       applySystemSession();
     }
+  }
+
+  private NodeArrivalRequest request(String id, NodeArrivalStep step, String source) {
+    return NodeArrivalRequest.of(COLLABORATION_WS, id, space, step, source);
+  }
+
+  private NodeArrivalRequest guarded(String id, Map<String, List<String>> expected) {
+    return new NodeArrivalRequest(COLLABORATION_WS,
+                                  id,
+                                  space,
+                                  null,
+                                  List.of(NodeArrivalStep.removal()),
+                                  DocumentArrival.SOURCE_RETRY,
+                                  null,
+                                  true,
+                                  expected);
+  }
+
+  /**
+   * Creates a node as a user in the source folder and moves it into the
+   * destination folder.
+   */
+  private String placed(String user, String name, Map<String, List<String>> list) throws Exception {
+    String id = created(user, SOURCE + "/" + name, list);
+    moveIntoDestination(name);
+    return id;
+  }
+
+  private static Identity identity(String user, String... memberships) {
+    return new Identity(user, Arrays.stream(memberships).map(MembershipEntry::parse).toList());
   }
 
   private void moveIntoDestination(String name) throws Exception {
