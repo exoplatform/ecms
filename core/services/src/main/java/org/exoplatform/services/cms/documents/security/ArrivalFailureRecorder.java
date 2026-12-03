@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -106,27 +107,29 @@ public class ArrivalFailureRecorder {
    *         stamps, whatever their cases
    */
   public Map<String, ArrivalFailureRecord> getRecords() {
-    @SuppressWarnings("rawtypes")
-    Map<String, SettingValue> settings = settingService.getSettingsByContextAndScope(Context.GLOBAL.getName(),
-                                                                                      Context.GLOBAL.getId(),
-                                                                                      SCOPE.getName(),
-                                                                                      SCOPE.getId());
-    Map<String, ArrivalFailureRecord> records = new LinkedHashMap<>();
-    if (settings == null) {
-      return records;
-    }
-    settings.keySet()
-            .stream()
-            .sorted(Comparator.comparing(ArrivalFailureRecorder::getNodeId).thenComparing(ArrivalFailureRecorder::getStamp))
-            .forEach(key -> {
-      Object value = settings.get(key) == null ? null : settings.get(key).getValue();
-      try {
-        records.put(key, JSON.readValue(String.valueOf(value), ArrivalFailureRecord.class));
-      } catch (JacksonException e) {
-        LOG.error("Recorded failure {} is not readable and is left as it is", key, e);
-      }
-    });
-    return records;
+    return read(key -> true);
+  }
+
+  /**
+   * Reads, from the settings store at each call, the records of one node.
+   * Only that node's values are parsed: another node's value that is not a
+   * record is neither parsed nor logged.
+   *
+   * @param nodeId the node's id
+   * @return the node's records by key, in the order of their stamps,
+   *         whatever their cases
+   */
+  public Map<String, ArrivalFailureRecord> getRecords(String nodeId) {
+    return read(key -> getNodeId(key).equals(nodeId));
+  }
+
+  /**
+   * Removes one record, once the failure it holds is handled.
+   *
+   * @param key the record's key
+   */
+  public void remove(String key) {
+    settingService.remove(Context.GLOBAL, SCOPE, key);
   }
 
   /**
@@ -144,6 +147,31 @@ public class ArrivalFailureRecorder {
    */
   public static String getStamp(String key) {
     return StringUtils.substringAfter(StringUtils.substringAfter(key, SEPARATOR), SEPARATOR);
+  }
+
+  private Map<String, ArrivalFailureRecord> read(Predicate<String> selected) {
+    @SuppressWarnings("rawtypes")
+    Map<String, SettingValue> settings = settingService.getSettingsByContextAndScope(Context.GLOBAL.getName(),
+                                                                                      Context.GLOBAL.getId(),
+                                                                                      SCOPE.getName(),
+                                                                                      SCOPE.getId());
+    Map<String, ArrivalFailureRecord> records = new LinkedHashMap<>();
+    if (settings == null) {
+      return records;
+    }
+    settings.keySet()
+            .stream()
+            .filter(selected)
+            .sorted(Comparator.comparing(ArrivalFailureRecorder::getNodeId).thenComparing(ArrivalFailureRecorder::getStamp))
+            .forEach(key -> {
+      Object value = settings.get(key) == null ? null : settings.get(key).getValue();
+      try {
+        records.put(key, JSON.readValue(String.valueOf(value), ArrivalFailureRecord.class));
+      } catch (JacksonException e) {
+        LOG.error("Recorded failure {} is not readable and is left as it is", key, e);
+      }
+    });
+    return records;
   }
 
   private static String newKey(String nodeId, ArrivalFailureCase failureCase) {
