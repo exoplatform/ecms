@@ -19,6 +19,13 @@
 
 <properties>
 
+  <!--
+    Tika skips, with a WARN log line instead of silently, a parser class named in this file
+    that it cannot find and a service-loaded provider (detector, encoding detector, renderer)
+    of any jar that fails to load; the load still succeeds
+  -->
+  <service-loader loadErrorHandler="warn"/>
+
   <mimeTypeRepository magic="false"/> 
   
   <parsers>
