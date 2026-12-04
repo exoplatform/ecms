@@ -34,9 +34,11 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.security.AccessControlException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -88,6 +90,8 @@ public class UpdateContentPermissionsListenerTest {
 
   private SessionProvider                   userSessionProvider;
 
+  private ExtendedSession                   userSession;
+
   private IdentityRegistry                  identityRegistry;
 
   private UpdateContentPermissionsListener  listener;
@@ -117,8 +121,9 @@ public class UpdateContentPermissionsListenerTest {
     Identity userIdentity = new Identity("john");
     identityRegistry = mock(IdentityRegistry.class);
     when(identityRegistry.getIdentity("john")).thenReturn(userIdentity);
+    userSession = mock(ExtendedSession.class);
     userSessionProvider = mock(SessionProvider.class);
-    when(userSessionProvider.getSession(WORKSPACE, repository)).thenReturn(mock(ExtendedSession.class));
+    when(userSessionProvider.getSession(WORKSPACE, repository)).thenReturn(userSession);
     utils = mockStatic(Utils.class);
     commonsUtils = mockStatic(CommonsUtils.class);
     portalContainer = mockStatic(PortalContainer.class);
@@ -303,6 +308,38 @@ public class UpdateContentPermissionsListenerTest {
   }
 
   @Test
+  public void testAllUsersReadRightIsKeptWhenTheUserCannotChangeThePermissions() throws Exception {
+    ExtendedNode node = nodeWithAccessList(new AccessControlEntry("any", PermissionType.READ));
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    ExtendedNode userNode = (ExtendedNode) userSession.getNodeByIdentifier(node.getIdentifier());
+    doThrow(new AccessControlException("denied")).when(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_DRAFT_PAGES")).thenReturn(List.of(attachment("123")));
+
+    listener.onEvent(new Event<>("content.update.permissions", null, eventData()));
+
+    verify(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+    verify(node, never()).removePermission(any(), any());
+    verify(node, never()).save();
+  }
+
+  @Test
+  public void testAllUsersReadRightIsKeptWhenTheRightToChangeThePermissionsCannotBeChecked() throws Exception {
+    ExtendedNode node = nodeWithAccessList(new AccessControlEntry("any", PermissionType.READ));
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    // the node is read once to see it, then fails when the right is checked
+    when(userSession.getNodeByIdentifier(node.getIdentifier())).thenReturn(mock(ExtendedNode.class))
+                                                               .thenThrow(new RepositoryException("session failure"));
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_DRAFT_PAGES")).thenReturn(List.of(attachment("123")));
+
+    listener.onEvent(new Event<>("content.update.permissions", null, eventData()));
+
+    verify(node, never()).removePermission(any(), any());
+    verify(node, never()).save();
+  }
+
+  @Test
   public void testNothingChangesWhenNoIdentityCanBeBuiltForTheUser() throws Exception {
     Authenticator authenticator = mock(Authenticator.class);
     when(authenticator.createIdentity("ghost")).thenThrow(new IllegalStateException("no identity"));
@@ -361,9 +398,16 @@ public class UpdateContentPermissionsListenerTest {
     return attachment;
   }
 
+  /**
+   * A node of the system session that the user's own session reads, and holds
+   * the right to change the permissions of: its checkPermission does not throw.
+   */
   private ExtendedNode nodeWithAccessList(AccessControlEntry... entries) throws Exception {
     ExtendedNode node = mock(ExtendedNode.class);
     when(node.getACL()).thenReturn(new AccessControlList("root", new ArrayList<>(List.of(entries))));
+    String identifier = UUID.randomUUID().toString();
+    when(node.getIdentifier()).thenReturn(identifier);
+    when(userSession.getNodeByIdentifier(identifier)).thenReturn(mock(ExtendedNode.class));
     return node;
   }
 }

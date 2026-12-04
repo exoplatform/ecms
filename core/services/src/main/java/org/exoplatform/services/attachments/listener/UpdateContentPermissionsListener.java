@@ -50,6 +50,7 @@ import javax.jcr.Session;
 import javax.jcr.UnsupportedRepositoryOperationException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.AccessControlException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -182,11 +183,13 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
                 grantRead(attachmentNode, "*:" + space.getGroupId());
               }
             }
-            // No audience (a draft, or an article posted without publication): the all-users entry is left as it is
+            // No audience (a draft, or an article posted without publication): the all-users entry is left as it is.
+            // It is taken away only from a node whose permissions the user can change
             if (ALL_AUDIENCE.equals(audience)) {
               grantRead(attachmentNode, ANY);
             } else if (StringUtils.isNotEmpty(audience)
-                       && ((ExtendedNode) attachmentNode).getACL().getPermissions(ANY).contains(PermissionType.READ)) {
+                       && ((ExtendedNode) attachmentNode).getACL().getPermissions(ANY).contains(PermissionType.READ)
+                       && canChangePermissions(userSession, attachmentNode)) {
               addOwnAccessList(attachmentNode);
               ((ExtendedNode) attachmentNode).removePermission(ANY, PermissionType.READ);
               attachmentNode.save();
@@ -231,6 +234,29 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
     } catch (RepositoryException | RuntimeException e) { // NOSONAR one node out of reach must not stop the others
       LOG.warn("A file of the content is left as it is: unexpected failure", e);
       return null;
+    }
+  }
+
+  /**
+   * Whether the user can change the permissions of a node: the node read
+   * through the user's own session answers, as it does before it changes its
+   * access list. Any failure reads as no.
+   *
+   * @param userSession a session opened as the user
+   * @param node the node of the system session
+   * @return true when the user holds the right to change the node's permissions
+   */
+  private boolean canChangePermissions(Session userSession, Node node) {
+    try {
+      ((ExtendedNode) ((ExtendedSession) userSession).getNodeByIdentifier(((ExtendedNode) node).getIdentifier()))
+                                                     .checkPermission(PermissionType.CHANGE_PERMISSION);
+      return true;
+    } catch (AccessControlException | AccessDeniedException e) {
+      LOG.debug("The all-users read right of a file of the content is kept: the user can't change its permissions", e);
+      return false;
+    } catch (RepositoryException | RuntimeException e) { // NOSONAR a doubt keeps the right in place
+      LOG.warn("The all-users read right of a file of the content is kept: unexpected failure", e);
+      return false;
     }
   }
 
