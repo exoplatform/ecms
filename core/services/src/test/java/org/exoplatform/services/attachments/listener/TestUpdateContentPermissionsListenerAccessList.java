@@ -26,21 +26,27 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import javax.jcr.Node;
 
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
+import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.listener.Event;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityRegistry;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.BaseWCMTestCase;
 import org.exoplatform.social.core.space.model.Space;
 
 /**
  * A change of an article's permissions gives its attachments the read right of
  * its spaces and of all users without taking away any other right those
- * identities hold on them, on real JCR nodes.
+ * identities hold on them, and only on the nodes the user who changes the
+ * permissions can read, on real JCR nodes.
  */
 public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestCase {
 
@@ -49,6 +55,11 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
   private static final String   SPACE_ENTRY = "*:" + SPACE_GROUP;
 
   private static final String   ENTITY_TYPE = "WIKI_DRAFT_PAGES";
+
+  /** The user who changes the permissions: a plain member of the platform */
+  private static final String   USER        = "articlePublisher";
+
+  private static final String[] READ_ONLY   = { PermissionType.READ };
 
   private static final String[] EDIT        = { PermissionType.READ, PermissionType.ADD_NODE,
       PermissionType.SET_PROPERTY, PermissionType.REMOVE };
@@ -63,6 +74,8 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
 
   private Node                  partial;
 
+  private Node                  restricted;
+
   private AttachmentStorage     attachmentStorage;
 
   private UpdateContentPermissionsListener listener;
@@ -73,18 +86,26 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
     applySystemSession();
     folder = session.getRootNode().addNode("permissionsListenerFolder", "nt:unstructured");
     folder.addMixin("exo:privilegeable");
-    ((ExtendedNode) folder).setPermissions(Map.of(SPACE_ENTRY, EDIT));
+    container.getComponentInstanceOfType(IdentityRegistry.class)
+             .register(new Identity(USER, Set.of(new MembershipEntry("/platform/users", "member"))));
+    ((ExtendedNode) folder).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, READ_ONLY));
     // a file that reads its folder's access list, and one that holds its own
     inherited = addFile(folder, "inherited.txt");
     own = addFile(folder, "own.txt");
     own.addMixin("exo:privilegeable");
-    ((ExtendedNode) own).setPermissions(Map.of(SPACE_ENTRY, EDIT));
+    ((ExtendedNode) own).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, READ_ONLY));
     // a file whose own list gives the space every right but the read one
     partial = addFile(folder, "partial.txt");
     partial.addMixin("exo:privilegeable");
     ((ExtendedNode) partial).setPermissions(Map.of(SPACE_ENTRY,
                                                    new String[] { PermissionType.ADD_NODE, PermissionType.SET_PROPERTY,
-                                                       PermissionType.REMOVE }));
+                                                       PermissionType.REMOVE },
+                                                   USER,
+                                                   READ_ONLY));
+    // a file the user has no right on
+    restricted = addFile(folder, "restricted.txt");
+    restricted.addMixin("exo:privilegeable");
+    ((ExtendedNode) restricted).setPermissions(Map.of(SPACE_ENTRY, EDIT));
     session.save();
     attachmentStorage = mock(AttachmentStorage.class);
     when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(inherited.getPath()),
@@ -98,6 +119,7 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
     session.refresh(false);
     session.getRootNode().getNode("permissionsListenerFolder").remove();
     session.save();
+    container.getComponentInstanceOfType(IdentityRegistry.class).unregister(USER);
     super.tearDown();
   }
 
@@ -151,7 +173,140 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
     assertEquals(EDIT_SET, permissionsOf(inheritedNode, SPACE_ENTRY));
   }
 
+  public void testANodeTheUserCannotReadIsLeftAsItIsWhateverTheAudience() throws Exception {
+    // a file that reads the list of a folder the user has no right on
+    Node restrictedFolder = folder.addNode("restrictedFolder", "nt:unstructured");
+    restrictedFolder.addMixin("exo:privilegeable");
+    ((ExtendedNode) restrictedFolder).setPermissions(Map.of(SPACE_ENTRY, EDIT));
+    Node inheritedRestricted = addFile(restrictedFolder, "inheritedRestricted.txt");
+    session.save();
+    when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(restricted.getPath()),
+                                                                                       attachment(inheritedRestricted.getPath()),
+                                                                                       attachment(inherited.getPath())));
+    String restrictedBefore = accessListOf(restricted);
+    String inheritedRestrictedBefore = accessListOf(inheritedRestricted);
+
+    for (String audience : new String[] { "all", "space" }) {
+      listener.onEvent(event(audience));
+
+      session.refresh(false);
+      assertEquals(audience, restrictedBefore, accessListOf(nodeAt("restricted.txt")));
+      assertEquals(audience, inheritedRestrictedBefore, accessListOf(nodeAt("restrictedFolder/inheritedRestricted.txt")));
+      // the file the user reads follows the audience in the same event
+      assertEquals(audience,
+                   "all".equals(audience) ? Set.of(PermissionType.READ) : Set.of(),
+                   permissionsOf(nodeAt("inherited.txt"), "any"));
+    }
+  }
+
+  /**
+   * A file that gives all users the read right is readable by the user, so the
+   * read check never changes what happens to it: this pins that a file the
+   * user cannot read is not touched by the same event.
+   */
+  public void testAnUnreadableFileIsLeftAsItIsWhenTheAudienceIsASpace() throws Exception {
+    Node publicFolder = folder.addNode("public", "nt:unstructured");
+    publicFolder.addMixin("exo:privilegeable");
+    ((ExtendedNode) publicFolder).setPermissions(Map.of(SPACE_ENTRY, EDIT, "any", READ_ONLY));
+    Node publicFile = addFile(publicFolder, "public.txt");
+    session.save();
+    when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(restricted.getPath()),
+                                                                                       attachment(publicFile.getPath())));
+    String restrictedBefore = accessListOf(restricted);
+
+    listener.onEvent(event("space"));
+
+    session.refresh(false);
+    assertEquals(restrictedBefore, accessListOf(nodeAt("restricted.txt")));
+    assertTrue(permissionsOf(nodeAt("public/public.txt"), "any").isEmpty());
+  }
+
+  public void testAnEventWithoutUserChangesNothing() throws Exception {
+    Map<String, String> before = accessListsOfTheFiles();
+
+    for (String user : new String[] { null, "", "  " }) {
+      for (String audience : new String[] { null, "all", "space" }) {
+        listener.onEvent(event(audience, user));
+      }
+    }
+
+    session.refresh(false);
+    assertEquals(before, accessListsOfTheFiles());
+  }
+
+  public void testAUserWhoIsNotConnectedIsKnownByTheAuthenticator() throws Exception {
+    container.getComponentInstanceOfType(IdentityRegistry.class).unregister(USER);
+    // the organization holds the user root, with no identity registered for it here
+    ((ExtendedNode) own).setPermissions(Map.of(SPACE_ENTRY, EDIT, "root", READ_ONLY));
+    session.save();
+    when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(own.getPath()),
+                                                                                       attachment(restricted.getPath())));
+    String restrictedBefore = accessListOf(restricted);
+
+    listener.onEvent(event("all", "root"));
+
+    session.refresh(false);
+    assertEquals(Set.of(PermissionType.READ), permissionsOf(nodeAt("own.txt"), "any"));
+    assertEquals(restrictedBefore, accessListOf(nodeAt("restricted.txt")));
+  }
+
+  public void testAnImageThatCannotBeResolvedDoesNotStopTheImagesAfterIt() throws Exception {
+    String missingId = UUID.randomUUID().toString();
+    ExtendedNode shortcut = shortcutTo(inherited, "shortcut");
+    ExtendedNode image = addReferenceableFile(folder, "image.txt");
+    session.save();
+    when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of());
+
+    listener.onEvent(event("all", USER, imagesOf(missingId, shortcut.getIdentifier(), "not-an-identifier", image.getIdentifier())));
+
+    session.refresh(false);
+    assertEquals(Set.of(PermissionType.READ), permissionsOf(nodeAt("image.txt"), "any"));
+    assertTrue(permissionsOf(nodeAt("inherited.txt"), "any").isEmpty());
+  }
+
+  public void testAnUnreadableImageDoesNotStopTheImagesAfterIt() throws Exception {
+    ExtendedNode hidden = addReferenceableFile(folder, "hidden.txt");
+    hidden.addMixin("exo:privilegeable");
+    ((ExtendedNode) hidden).setPermissions(Map.of(SPACE_ENTRY, EDIT));
+    ExtendedNode image = addReferenceableFile(folder, "image.txt");
+    session.save();
+    when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of());
+    String hiddenBefore = accessListOf(hidden);
+
+    listener.onEvent(event("all", USER, imagesOf(hidden.getIdentifier(), image.getIdentifier())));
+
+    session.refresh(false);
+    assertEquals(hiddenBefore, accessListOf(nodeAt("hidden.txt")));
+    assertEquals(Set.of(PermissionType.READ), permissionsOf(nodeAt("image.txt"), "any"));
+  }
+
+  public void testAnAttachmentThatCannotBeResolvedDoesNotStopTheAttachmentsAfterIt() throws Exception {
+    ExtendedNode shortcut = shortcutTo(inherited, "shortcut");
+    session.save();
+    when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(shortcut.getIdentifier()),
+                                                                                       attachment(UUID.randomUUID().toString()),
+                                                                                       attachment(folder.getPath() + "/%zz/malformed"),
+                                                                                       attachment(restricted.getPath()),
+                                                                                       attachment(own.getPath())));
+    String restrictedBefore = accessListOf(restricted);
+
+    listener.onEvent(event("all"));
+
+    session.refresh(false);
+    assertEquals(Set.of(PermissionType.READ), permissionsOf(nodeAt("own.txt"), "any"));
+    assertEquals(restrictedBefore, accessListOf(nodeAt("restricted.txt")));
+    assertTrue(permissionsOf(nodeAt("inherited.txt"), "any").isEmpty());
+  }
+
   private Event<Object, Map<String, Object>> event(String audience) {
+    return event(audience, USER);
+  }
+
+  private Event<Object, Map<String, Object>> event(String audience, String user) {
+    return event(audience, user, null);
+  }
+
+  private Event<Object, Map<String, Object>> event(String audience, String user, String content) {
     Space space = new Space();
     space.setGroupId(SPACE_GROUP);
     Map<String, Object> data = new HashMap<>();
@@ -161,7 +316,52 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
     if (audience != null) {
       data.put("audience", audience);
     }
+    if (user != null) {
+      data.put("user", user);
+    }
+    if (content != null) {
+      data.put("content", content);
+    }
     return new Event<>("content.update.permissions", null, data);
+  }
+
+  /** One image per line: the listener reads each line's last image */
+  private String imagesOf(String... ids) {
+    StringBuilder content = new StringBuilder();
+    for (String id : ids) {
+      content.append("<p><img src=\"/portal/rest/images/").append(id).append("\"></p>\n");
+    }
+    return content.toString();
+  }
+
+  private Node nodeAt(String path) throws Exception {
+    return session.getRootNode().getNode("permissionsListenerFolder/" + path);
+  }
+
+  private String accessListOf(Node node) throws Exception {
+    return node.isNodeType("exo:privilegeable") + "\n" + ((ExtendedNode) node).getACL().dump();
+  }
+
+  private Map<String, String> accessListsOfTheFiles() throws Exception {
+    Map<String, String> accessLists = new HashMap<>();
+    for (String name : List.of("inherited.txt", "own.txt", "partial.txt", "restricted.txt")) {
+      accessLists.put(name, accessListOf(nodeAt(name)));
+    }
+    return accessLists;
+  }
+
+  /** A shortcut is not referenceable: its identifier is refused where a UUID is expected */
+  private ExtendedNode shortcutTo(Node target, String name) throws Exception {
+    LinkManager linkManager = container.getComponentInstanceOfType(LinkManager.class);
+    ExtendedNode shortcut = (ExtendedNode) linkManager.createLink(folder, "exo:symlink", target, name);
+    assertFalse(shortcut.isNodeType("mix:referenceable"));
+    return shortcut;
+  }
+
+  private ExtendedNode addReferenceableFile(Node parent, String name) throws Exception {
+    Node file = addFile(parent, name);
+    file.addMixin("mix:referenceable");
+    return (ExtendedNode) file;
   }
 
   private Set<String> permissionsOf(Node node, String identity) throws Exception {

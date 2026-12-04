@@ -28,9 +28,15 @@ import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.listener.Event;
+import org.exoplatform.services.log.ExoLogger;
+import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.Authenticator;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.services.listener.Listener;
@@ -63,11 +69,15 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
 
   public static final String           AUDIENCE             = "audience";
 
+  public static final String           USER                 = "user";
+
   public static final String           ALL_AUDIENCE         = "all";
 
   private static final String          ANY                  = "any";
 
   private static final String          IMAGE_SRC_REGEX      = "src=\"/portal/rest/images/?(.+)?\"";
+
+  private static final Log             LOG                  = ExoLogger.getLogger(UpdateContentPermissionsListener.class);
 
   public UpdateContentPermissionsListener(RepositoryService repositoryService, AttachmentStorage attachmentStorage) {
     this.repositoryService = repositoryService;
@@ -87,6 +97,12 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
       List<String> attachmentsIds = new ArrayList<>();
       String entityType = data.containsKey("entityType") ? (String) data.get("entityType") : null;
       String entityId = data.containsKey("entityId") ? (String) data.get("entityId") : null;
+      // A node is opened to the audience only when the user who changes the permissions can read it
+      Identity userIdentity = getUserIdentity(data.get(USER) instanceof String user ? user : null);
+      if (userIdentity == null) {
+        LOG.warn("The files of the content {} are left as they are: the user who changes its permissions is unknown", entityId);
+        return;
+      }
       if (StringUtils.isNotEmpty(entityId) && StringUtils.isNotEmpty(entityType)) {
         attachmentsIds.addAll(attachmentStorage.getAttachmentsByEntity(Long.valueOf(entityId), entityType).stream().map(Attachment::getId).toList());
       }
@@ -96,7 +112,7 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
       if (content != null) {
         attachmentsIds.addAll(extractImageAttachmentUuidOrPath(content));
       }
-      updateNodePermissions(attachmentsIds, audience, spaces, sessionProviderService);
+      updateNodePermissions(attachmentsIds, audience, spaces, userIdentity, sessionProviderService);
     } finally {
       // Give the rest of the caller's thread back the session provider it had
       sessionProviderService.setSessionProvider(null, currentSessionProvider);
@@ -142,35 +158,90 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
     return imageNodeIds;
   }
 
-  private void updateNodePermissions(List<String> identifiers, String audience, List<Space> spaces, SessionProviderService sessionProviderService) throws RepositoryException {
+  private void updateNodePermissions(List<String> identifiers,
+                                     String audience,
+                                     List<Space> spaces,
+                                     Identity userIdentity,
+                                     SessionProviderService sessionProviderService) throws RepositoryException {
 
     Session session = Utils.getSystemSession(sessionProviderService, repositoryService);
     if (!CollectionUtils.isEmpty(identifiers)) {
-      for (String attachmentId : identifiers) {
-        Node attachmentNode;
-        boolean isNodeUUID = !attachmentId.contains("/");
-        if (isNodeUUID) {
-          attachmentNode = session.getNodeByUUID(attachmentId);
-        } else {
-          attachmentNode = (Node) session.getItem(URLDecoder.decode(attachmentId, StandardCharsets.UTF_8));
-        }
-        if (!attachmentNode.getPath().startsWith(QUARANTINE)) {
-          if (spaces != null) {
-            for (Space space : spaces) {
-              grantRead(attachmentNode, "*:" + space.getGroupId());
+      SessionProvider userSessionProvider = Utils.getUserSessionProvider(repositoryService, userIdentity);
+      try {
+        Session userSession = userSessionProvider.getSession(Utils.getCurrentWorkspace(repositoryService),
+                                                             repositoryService.getCurrentRepository());
+        for (String attachmentId : identifiers) {
+          Node attachmentNode = getNodeReadByUser(session, userSession, attachmentId);
+          if (attachmentNode != null && !attachmentNode.getPath().startsWith(QUARANTINE)) {
+            if (spaces != null) {
+              for (Space space : spaces) {
+                grantRead(attachmentNode, "*:" + space.getGroupId());
+              }
+            }
+            // No audience (a draft, or an article posted without publication): the all-users entry is left as it is
+            if (ALL_AUDIENCE.equals(audience)) {
+              grantRead(attachmentNode, ANY);
+            } else if (StringUtils.isNotEmpty(audience)
+                       && ((ExtendedNode) attachmentNode).getACL().getPermissions(ANY).contains(PermissionType.READ)) {
+              addOwnAccessList(attachmentNode);
+              ((ExtendedNode) attachmentNode).removePermission(ANY, PermissionType.READ);
+              attachmentNode.save();
             }
           }
-          // No audience (a draft, or an article posted without publication): the all-users entry is left as it is
-          if (ALL_AUDIENCE.equals(audience)) {
-            grantRead(attachmentNode, ANY);
-          } else if (StringUtils.isNotEmpty(audience)
-                     && ((ExtendedNode) attachmentNode).getACL().getPermissions(ANY).contains(PermissionType.READ)) {
-            addOwnAccessList(attachmentNode);
-            ((ExtendedNode) attachmentNode).removePermission(ANY, PermissionType.READ);
-            attachmentNode.save();
-          }
         }
+      } finally {
+        userSessionProvider.close();
       }
+    }
+  }
+
+  /**
+   * Gives the node an identifier names, a UUID or a path, when the user can
+   * read it: the user's own session is asked, which refuses a node the user
+   * has no read right on. A node that can't be resolved, or the user can't
+   * read, is left out and does not stop the others.
+   *
+   * @param session the system session, which resolves the identifier
+   * @param userSession a session opened as the user
+   * @param attachmentId the UUID or the path of the node
+   * @return the node of the system session, or null when it is missing, can't
+   *         be resolved or the user can't read it
+   */
+  private Node getNodeReadByUser(Session session, Session userSession, String attachmentId) {
+    try {
+      Node attachmentNode;
+      boolean isNodeUUID = !attachmentId.contains("/");
+      if (isNodeUUID) {
+        attachmentNode = session.getNodeByUUID(attachmentId);
+      } else {
+        attachmentNode = (Node) session.getItem(URLDecoder.decode(attachmentId, StandardCharsets.UTF_8));
+      }
+      ((ExtendedSession) userSession).getNodeByIdentifier(((ExtendedNode) attachmentNode).getIdentifier());
+      return attachmentNode;
+    } catch (RepositoryException | RuntimeException e) { // NOSONAR one node out of reach must not stop the others
+      LOG.debug("A file of the content is left as it is", e);
+      return null;
+    }
+  }
+
+  /**
+   * Gives the identity of a user: the one registered for a connected user, else
+   * the one the authenticator builds.
+   *
+   * @param username the user name
+   * @return the identity, or null when the user name is blank or no identity
+   *         can be built for it
+   */
+  private Identity getUserIdentity(String username) {
+    if (StringUtils.isBlank(username)) {
+      return null;
+    }
+    try {
+      Identity identity = ExoContainerContext.getService(IdentityRegistry.class).getIdentity(username);
+      return identity == null ? ExoContainerContext.getService(Authenticator.class).createIdentity(username) : identity;
+    } catch (Exception e) { // NOSONAR no identity, whatever the reason, is no right to read
+      LOG.debug("No identity can be built for the user who changes the permissions of a content", e);
+      return null;
     }
   }
 
