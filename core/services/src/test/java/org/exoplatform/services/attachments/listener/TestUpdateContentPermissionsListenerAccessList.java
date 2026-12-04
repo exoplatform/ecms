@@ -152,10 +152,10 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
   }
 
   public void testASpaceAudienceTakesAwayTheAllUsersReadRightAndKeepsTheSpaceMembersEditRight() throws Exception {
-    // a file that reads its folder's list, which gives all users the read right
+    // a file that reads its folder's list, which gives all users the read right and the user the right to change it
     Node publicFolder = folder.addNode("public", "nt:unstructured");
     publicFolder.addMixin("exo:privilegeable");
-    ((ExtendedNode) publicFolder).setPermissions(Map.of(SPACE_ENTRY, EDIT, "any", new String[] { PermissionType.READ }));
+    ((ExtendedNode) publicFolder).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, EDIT, "any", new String[] { PermissionType.READ }));
     Node publicFile = addFile(publicFolder, "public.txt");
     session.save();
     when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(publicFile.getPath()),
@@ -193,33 +193,57 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
       session.refresh(false);
       assertEquals(audience, restrictedBefore, accessListOf(nodeAt("restricted.txt")));
       assertEquals(audience, inheritedRestrictedBefore, accessListOf(nodeAt("restrictedFolder/inheritedRestricted.txt")));
-      // the file the user reads follows the audience in the same event
-      assertEquals(audience,
-                   "all".equals(audience) ? Set.of(PermissionType.READ) : Set.of(),
-                   permissionsOf(nodeAt("inherited.txt"), "any"));
+      // the user reads the file, gives it to all users, and cannot change its permissions to take that away
+      assertEquals(audience, Set.of(PermissionType.READ), permissionsOf(nodeAt("inherited.txt"), "any"));
     }
   }
 
-  /**
-   * A file that gives all users the read right is readable by the user, so the
-   * read check never changes what happens to it: this pins that a file the
-   * user cannot read is not touched by the same event.
-   */
-  public void testAnUnreadableFileIsLeftAsItIsWhenTheAudienceIsASpace() throws Exception {
+  public void testAUserWhoOnlyReadsAFileLeavesItsAllUsersReadRightInPlace() throws Exception {
     Node publicFolder = folder.addNode("public", "nt:unstructured");
     publicFolder.addMixin("exo:privilegeable");
     ((ExtendedNode) publicFolder).setPermissions(Map.of(SPACE_ENTRY, EDIT, "any", READ_ONLY));
-    Node publicFile = addFile(publicFolder, "public.txt");
+    // a file that reads that list, and one that holds its own, both read by all users
+    Node publicInherited = addFile(publicFolder, "publicInherited.txt");
+    Node publicOwn = addFile(publicFolder, "publicOwn.txt");
+    publicOwn.addMixin("exo:privilegeable");
+    ((ExtendedNode) publicOwn).setPermissions(Map.of(SPACE_ENTRY, EDIT, "any", READ_ONLY));
+    session.save();
+    when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(publicInherited.getPath()),
+                                                                                       attachment(publicOwn.getPath())));
+    String inheritedBefore = accessListOf(publicInherited);
+    String ownBefore = accessListOf(publicOwn);
+
+    listener.onEvent(event("space"));
+
+    session.refresh(false);
+    assertEquals(inheritedBefore, accessListOf(nodeAt("public/publicInherited.txt")));
+    assertEquals(ownBefore, accessListOf(nodeAt("public/publicOwn.txt")));
+    assertEquals(Set.of(PermissionType.READ), permissionsOf(nodeAt("public/publicInherited.txt"), "any"));
+    assertEquals(Set.of(PermissionType.READ), permissionsOf(nodeAt("public/publicOwn.txt"), "any"));
+  }
+
+  public void testASpaceAudienceTakesAwayTheAllUsersReadRightOnlyWhereTheUserCanChangeThePermissions() throws Exception {
+    Node publicFolder = folder.addNode("public", "nt:unstructured");
+    publicFolder.addMixin("exo:privilegeable");
+    ((ExtendedNode) publicFolder).setPermissions(Map.of(SPACE_ENTRY, EDIT, "any", READ_ONLY));
+    Node readOnly = addFile(publicFolder, "readOnly.txt");
+    Node changeable = addFile(publicFolder, "changeable.txt");
+    changeable.addMixin("exo:privilegeable");
+    ((ExtendedNode) changeable).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, EDIT, "any", READ_ONLY));
     session.save();
     when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(restricted.getPath()),
-                                                                                       attachment(publicFile.getPath())));
+                                                                                       attachment(readOnly.getPath()),
+                                                                                       attachment(changeable.getPath())));
     String restrictedBefore = accessListOf(restricted);
+    String readOnlyBefore = accessListOf(readOnly);
 
     listener.onEvent(event("space"));
 
     session.refresh(false);
     assertEquals(restrictedBefore, accessListOf(nodeAt("restricted.txt")));
-    assertTrue(permissionsOf(nodeAt("public/public.txt"), "any").isEmpty());
+    assertEquals(readOnlyBefore, accessListOf(nodeAt("public/readOnly.txt")));
+    assertTrue(permissionsOf(nodeAt("public/changeable.txt"), "any").isEmpty());
+    assertEquals(EDIT_SET, permissionsOf(nodeAt("public/changeable.txt"), SPACE_ENTRY));
   }
 
   /**
