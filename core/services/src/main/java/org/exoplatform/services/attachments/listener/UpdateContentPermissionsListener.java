@@ -41,9 +41,13 @@ import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.services.listener.Listener;
 
+import javax.jcr.AccessDeniedException;
+import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
+import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+import javax.jcr.UnsupportedRepositoryOperationException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -199,7 +203,8 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
    * Gives the node an identifier names, a UUID or a path, when the user can
    * read it: the user's own session is asked, which refuses a node the user
    * has no read right on. A node that can't be resolved, or the user can't
-   * read, is left out and does not stop the others.
+   * read, is left out and does not stop the others: the expected refusals are
+   * logged at debug level, any other failure as a warning.
    *
    * @param session the system session, which resolves the identifier
    * @param userSession a session opened as the user
@@ -218,8 +223,13 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
       }
       ((ExtendedSession) userSession).getNodeByIdentifier(((ExtendedNode) attachmentNode).getIdentifier());
       return attachmentNode;
-    } catch (RepositoryException | RuntimeException e) { // NOSONAR one node out of reach must not stop the others
+    } catch (ItemNotFoundException | PathNotFoundException | AccessDeniedException | UnsupportedRepositoryOperationException
+             | ClassCastException | IllegalArgumentException e) {
+      // a node that is missing, a shortcut, a property, a malformed identifier or a node the user can't read
       LOG.debug("A file of the content is left as it is", e);
+      return null;
+    } catch (RepositoryException | RuntimeException e) { // NOSONAR one node out of reach must not stop the others
+      LOG.warn("A file of the content is left as it is: unexpected failure", e);
       return null;
     }
   }

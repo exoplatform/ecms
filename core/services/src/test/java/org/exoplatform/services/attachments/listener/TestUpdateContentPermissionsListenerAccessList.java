@@ -36,6 +36,7 @@ import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.listener.Event;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
@@ -221,6 +222,52 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
     assertTrue(permissionsOf(nodeAt("public/public.txt"), "any").isEmpty());
   }
 
+  /**
+   * The file gives the event's space no read right, and the user none: the
+   * space is not given one, whatever the audience and whichever space the
+   * event carries.
+   */
+  public void testANodeTheUserCannotReadIsNotGivenToTheEventsSpace() throws Exception {
+    Node elsewhere = addFile(folder, "elsewhere.txt");
+    elsewhere.addMixin("exo:privilegeable");
+    ((ExtendedNode) elsewhere).setPermissions(Map.of("*:/spaces/elsewhere", EDIT));
+    session.save();
+    when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(elsewhere.getPath())));
+    String elsewhereBefore = accessListOf(elsewhere);
+
+    for (String spaceGroup : new String[] { SPACE_GROUP, "/spaces/third" }) {
+      for (String audience : new String[] { null, "space", "all" }) {
+        listener.onEvent(event(audience, USER, null, spaceGroup));
+
+        session.refresh(false);
+        assertEquals(spaceGroup + " " + audience, elsewhereBefore, accessListOf(nodeAt("elsewhere.txt")));
+      }
+    }
+  }
+
+  /**
+   * The user who changes the permissions is the one of the request: the thread
+   * already holds their state, which the helper keeps for their session.
+   */
+  public void testTheUserOfTheRequestReadsThroughTheirOwnState() throws Exception {
+    ConversationState initialState = ConversationState.getCurrent();
+    Identity identity = container.getComponentInstanceOfType(IdentityRegistry.class).getIdentity(USER);
+    ConversationState.setCurrent(new ConversationState(identity));
+    try {
+      when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(restricted.getPath()),
+                                                                                         attachment(own.getPath())));
+      String restrictedBefore = accessListOf(restricted);
+
+      listener.onEvent(event("all"));
+
+      session.refresh(false);
+      assertEquals(restrictedBefore, accessListOf(nodeAt("restricted.txt")));
+      assertEquals(Set.of(PermissionType.READ), permissionsOf(nodeAt("own.txt"), "any"));
+    } finally {
+      ConversationState.setCurrent(initialState);
+    }
+  }
+
   public void testAnEventWithoutUserChangesNothing() throws Exception {
     Map<String, String> before = accessListsOfTheFiles();
 
@@ -307,8 +354,12 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
   }
 
   private Event<Object, Map<String, Object>> event(String audience, String user, String content) {
+    return event(audience, user, content, SPACE_GROUP);
+  }
+
+  private Event<Object, Map<String, Object>> event(String audience, String user, String content, String spaceGroup) {
     Space space = new Space();
-    space.setGroupId(SPACE_GROUP);
+    space.setGroupId(spaceGroup);
     Map<String, Object> data = new HashMap<>();
     data.put("entityId", "1");
     data.put("entityType", ENTITY_TYPE);
