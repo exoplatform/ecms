@@ -25,6 +25,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -32,9 +34,11 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.security.AccessControlException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -62,6 +66,9 @@ import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.app.ThreadLocalSessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.listener.Event;
+import org.exoplatform.services.security.Authenticator;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.space.model.Space;
 
@@ -81,6 +88,12 @@ public class UpdateContentPermissionsListenerTest {
 
   private Session                           systemSession;
 
+  private SessionProvider                   userSessionProvider;
+
+  private ExtendedSession                   userSession;
+
+  private IdentityRegistry                  identityRegistry;
+
   private UpdateContentPermissionsListener  listener;
 
   private MockedStatic<Utils>               utils;
@@ -92,7 +105,7 @@ public class UpdateContentPermissionsListenerTest {
   private MockedStatic<ExoContainerContext> exoContainerContext;
 
   @Before
-  public void setUp() {
+  public void setUp() throws Exception {
     sessionProviderService = new ThreadLocalSessionProviderService();
     threadSessionProvider = sessionProviderService.getSessionProvider(null);
     sessionProviderService.setSessionProvider(null, null);
@@ -102,17 +115,28 @@ public class UpdateContentPermissionsListenerTest {
     RepositoryEntry repositoryEntry = new RepositoryEntry();
     repositoryEntry.setName("repository");
     when(repository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
     systemSession = mock(Session.class);
+    // the user who changes the permissions reads every node of the tests, through a session of their own
+    Identity userIdentity = new Identity("john");
+    identityRegistry = mock(IdentityRegistry.class);
+    when(identityRegistry.getIdentity("john")).thenReturn(userIdentity);
+    userSession = mock(ExtendedSession.class);
+    userSessionProvider = mock(SessionProvider.class);
+    when(userSessionProvider.getSession(WORKSPACE, repository)).thenReturn(userSession);
     utils = mockStatic(Utils.class);
     commonsUtils = mockStatic(CommonsUtils.class);
     portalContainer = mockStatic(PortalContainer.class);
     exoContainerContext = mockStatic(ExoContainerContext.class);
     exoContainerContext.when(() -> ExoContainerContext.getService(SessionProviderService.class))
                        .thenReturn(sessionProviderService);
+    exoContainerContext.when(() -> ExoContainerContext.getService(IdentityRegistry.class)).thenReturn(identityRegistry);
     commonsUtils.when(CommonsUtils::getRestContextName).thenReturn("rest");
     commonsUtils.when(CommonsUtils::getCurrentDomain).thenReturn("https://exoplatform.com");
     portalContainer.when(PortalContainer::getCurrentPortalContainerName).thenReturn("portal");
     utils.when(() -> Utils.getSystemSession(sessionProviderService, repositoryService)).thenReturn(systemSession);
+    utils.when(() -> Utils.getCurrentWorkspace(repositoryService)).thenReturn(WORKSPACE);
+    utils.when(() -> Utils.getUserSessionProvider(repositoryService, userIdentity)).thenReturn(userSessionProvider);
     listener = new UpdateContentPermissionsListener(repositoryService, attachmentStorage);
   }
 
@@ -144,7 +168,9 @@ public class UpdateContentPermissionsListenerTest {
 
     listener.onEvent(new Event<>("content.update.permissions",
                                  null,
-                                 Map.of("entityId",
+                                 Map.of("user",
+                                        "john",
+                                        "entityId",
                                         "1",
                                         "entityType",
                                         "WIKI_PAGE_VERSIONS",
@@ -179,7 +205,7 @@ public class UpdateContentPermissionsListenerTest {
 
     listener.onEvent(new Event<>("content.update.permissions",
                                  null,
-                                 Map.of("entityId", "1", "entityType", "WIKI_DRAFT_PAGES", "spaces", List.of(space))));
+                                 Map.of("user", "john", "entityId", "1", "entityType", "WIKI_DRAFT_PAGES", "spaces", List.of(space))));
 
     for (ExtendedNode node : List.of(firstNode, secondNode)) {
       verify(node).setPermission("*:/spaces/test", new String[] { PermissionType.READ });
@@ -198,7 +224,7 @@ public class UpdateContentPermissionsListenerTest {
 
     listener.onEvent(new Event<>("content.update.permissions",
                                  null,
-                                 Map.of("entityId", "1", "entityType", "WIKI_PAGE_VERSIONS", "audience", "space")));
+                                 Map.of("user", "john", "entityId", "1", "entityType", "WIKI_PAGE_VERSIONS", "audience", "space")));
 
     verify(node).removePermission("any", PermissionType.READ);
     verify(node, never()).setPermission("any", new String[] { PermissionType.READ });
@@ -251,7 +277,10 @@ public class UpdateContentPermissionsListenerTest {
       providersDuringUpdate.add(sessionProviderService.getSessionProvider(null));
       return List.of(attachment("123"));
     });
-    when(systemSession.getNodeByUUID("123")).thenThrow(new RepositoryException("node failure"));
+    ExtendedNode node = nodeWithAccessList(new AccessControlEntry("any", PermissionType.READ));
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    doThrow(new RepositoryException("node failure")).when(node).save();
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
 
     assertThrows(RepositoryException.class,
                  () -> listener.onEvent(new Event<>("content.update.permissions", null, eventData())));
@@ -259,6 +288,74 @@ public class UpdateContentPermissionsListenerTest {
     assertSame(callerProvider, sessionProviderService.getSessionProvider(null));
     assertEquals(1, providersDuringUpdate.size());
     assertTrue("the provider used for the update is closed", isClosed(providersDuringUpdate.get(0)));
+    verify(userSessionProvider).close();
+  }
+
+  @Test
+  public void testTheUserSessionProviderIsClosedAndTheCallerOneKept() throws Exception {
+    SessionProvider callerProvider = SessionProvider.createAnonimProvider();
+    sessionProviderService.setSessionProvider(null, callerProvider);
+    ExtendedNode node = nodeWithAccessList(new AccessControlEntry("any", PermissionType.READ));
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_DRAFT_PAGES")).thenReturn(List.of(attachment("123")));
+
+    listener.onEvent(new Event<>("content.update.permissions", null, eventData()));
+
+    verify(node).removePermission("any", PermissionType.READ);
+    verify(userSessionProvider).close();
+    assertSame(callerProvider, sessionProviderService.getSessionProvider(null));
+  }
+
+  @Test
+  public void testAllUsersReadRightIsKeptWhenTheUserCannotChangeThePermissions() throws Exception {
+    ExtendedNode node = nodeWithAccessList(new AccessControlEntry("any", PermissionType.READ));
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    ExtendedNode userNode = (ExtendedNode) userSession.getNodeByIdentifier(node.getIdentifier());
+    doThrow(new AccessControlException("denied")).when(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_DRAFT_PAGES")).thenReturn(List.of(attachment("123")));
+
+    listener.onEvent(new Event<>("content.update.permissions", null, eventData()));
+
+    verify(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+    verify(node, never()).removePermission(any(), any());
+    verify(node, never()).save();
+  }
+
+  @Test
+  public void testAllUsersReadRightIsKeptWhenTheRightToChangeThePermissionsCannotBeChecked() throws Exception {
+    ExtendedNode node = nodeWithAccessList(new AccessControlEntry("any", PermissionType.READ));
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    // the node is read once to see it, then fails when the right is checked
+    when(userSession.getNodeByIdentifier(node.getIdentifier())).thenReturn(mock(ExtendedNode.class))
+                                                               .thenThrow(new RepositoryException("session failure"));
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_DRAFT_PAGES")).thenReturn(List.of(attachment("123")));
+
+    listener.onEvent(new Event<>("content.update.permissions", null, eventData()));
+
+    verify(node, never()).removePermission(any(), any());
+    verify(node, never()).save();
+  }
+
+  @Test
+  public void testNothingChangesWhenNoIdentityCanBeBuiltForTheUser() throws Exception {
+    Authenticator authenticator = mock(Authenticator.class);
+    when(authenticator.createIdentity("ghost")).thenThrow(new IllegalStateException("no identity"));
+    exoContainerContext.when(() -> ExoContainerContext.getService(Authenticator.class)).thenReturn(authenticator);
+    ExtendedNode node = nodeWithAccessList(new AccessControlEntry("any", PermissionType.READ));
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_DRAFT_PAGES")).thenReturn(List.of(attachment("123")));
+
+    listener.onEvent(new Event<>("content.update.permissions",
+                                 null,
+                                 Map.of("user", "ghost", "entityId", "1", "entityType", "WIKI_DRAFT_PAGES", "audience", "space")));
+
+    verify(node, never()).removePermission(any(), any());
+    verify(node, never()).save();
+    utils.verify(() -> Utils.getUserSessionProvider(any(), any()), never());
   }
 
   @Test
@@ -277,7 +374,7 @@ public class UpdateContentPermissionsListenerTest {
   }
 
   private Map<String, Object> eventData() {
-    return Map.of("entityId", "1", "entityType", "WIKI_DRAFT_PAGES", "audience", "space", "spaces", List.of());
+    return Map.of("user", "john", "entityId", "1", "entityType", "WIKI_DRAFT_PAGES", "audience", "space", "spaces", List.of());
   }
 
   /**
@@ -301,9 +398,16 @@ public class UpdateContentPermissionsListenerTest {
     return attachment;
   }
 
+  /**
+   * A node of the system session that the user's own session reads, and holds
+   * the right to change the permissions of: its checkPermission does not throw.
+   */
   private ExtendedNode nodeWithAccessList(AccessControlEntry... entries) throws Exception {
     ExtendedNode node = mock(ExtendedNode.class);
     when(node.getACL()).thenReturn(new AccessControlList("root", new ArrayList<>(List.of(entries))));
+    String identifier = UUID.randomUUID().toString();
+    when(node.getIdentifier()).thenReturn(identifier);
+    when(userSession.getNodeByIdentifier(identifier)).thenReturn(mock(ExtendedNode.class));
     return node;
   }
 }
