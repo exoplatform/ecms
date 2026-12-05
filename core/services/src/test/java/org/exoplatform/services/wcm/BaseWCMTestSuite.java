@@ -43,6 +43,7 @@ import org.exoplatform.services.cms.impl.UtilsTest;
 import org.exoplatform.services.cms.link.TestNodeFinder;
 import org.exoplatform.services.cms.lock.impl.LockServiceImplStartTest;
 import org.exoplatform.services.cms.lock.impl.TestLockService;
+import org.exoplatform.services.cms.webdav.TestWebDavDeleteRemovalSideEffects;
 import org.exoplatform.services.cms.webdav.TestWebDavUncheckoutAccessList;
 import org.exoplatform.services.document.diff.test.TestSimpleDiff;
 import org.exoplatform.services.document.test.TestDocumentReadersIncomVals;
@@ -106,6 +107,7 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   LinkUtilsTest.class,
   TestSymLink.class,
   TestWebDavUncheckoutAccessList.class,
+  TestWebDavDeleteRemovalSideEffects.class,
   TestCanUserRead.class,
   TestDMSConfigurationService.class,
   TestThumbnailService.class,
