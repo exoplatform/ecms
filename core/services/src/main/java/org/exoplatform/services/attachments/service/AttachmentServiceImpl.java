@@ -635,17 +635,23 @@ public class AttachmentServiceImpl implements AttachmentService {
 
   public boolean canDetach(long userIdentityId, String entityType, long entityId, String attachmentId) {
     EntityAcl entityAcl = resolveEntityAcl(entityType);
-    boolean jcrDeletePermission = true;
+    // Detaching removes the link, never the document: when the entity type's rule
+    // does not ask for the right to remove the document, the right to read it is
+    // still required, as it is to view the attachment. For a link, that right to
+    // read is also asked on the document the link points to
+    boolean readsDocument = entityAcl != null && !entityAcl.requiresJcrToDetach();
+    boolean jcrDetachPermission = true;
     if (!StringUtils.isBlank(attachmentId)) {
-      jcrDeletePermission = checkAttachmentJCRPermission(attachmentId, PermissionType.REMOVE);
+      jcrDetachPermission = checkAttachmentJCRPermission(attachmentId,
+                                                         readsDocument ? PermissionType.READ : PermissionType.REMOVE,
+                                                         readsDocument);
     }
 
     if (entityAcl == null) {
-      return jcrDeletePermission;
+      return jcrDetachPermission;
     }
 
-    boolean entityDetach = entityAcl.canDetach(userIdentityId, entityId);
-    return entityAcl.requiresJcrToDetach() ? jcrDeletePermission && entityDetach : entityDetach;
+    return jcrDetachPermission && entityAcl.canDetach(userIdentityId, entityId);
   }
 
   public boolean canEdit(long userIdentityId, String entityType, long entityId, String attachmentId) {
@@ -661,6 +667,17 @@ public class AttachmentServiceImpl implements AttachmentService {
   }
 
   private boolean checkAttachmentJCRPermission(String attachmentId, String permissionType) {
+    return checkAttachmentJCRPermission(attachmentId, permissionType, false);
+  }
+
+  /**
+   * @param attachmentId identifier of the node an entity is linked to
+   * @param permissionType the right the current user must hold on that node
+   * @param withLinkTarget true to also require the current user to read what the
+   *          node points to when it is a link
+   * @return true when the current user holds the right
+   */
+  private boolean checkAttachmentJCRPermission(String attachmentId, String permissionType, boolean withLinkTarget) {
     Session session;
     boolean attachmentPermission = true;
     Node attachmentNode;
@@ -668,12 +685,35 @@ public class AttachmentServiceImpl implements AttachmentService {
       session = Utils.getSession(sessionProviderService, repositoryService);
       attachmentNode = ((ExtendedSession)session).getNodeByIdentifier(attachmentId);
       session.checkPermission(attachmentNode.getPath(), permissionType);
+      if (withLinkTarget) {
+        attachmentPermission = isLinkTargetReadable(attachmentNode);
+      }
     } catch (AccessControlException | AccessDeniedException e) {
       attachmentPermission = false;
     } catch (RepositoryException e) {
       throw new IllegalStateException("Can't get attachment node with id" + attachmentId, e);
     }
     return attachmentPermission;
+  }
+
+  /**
+   * @param attachmentNode a node the current user can read
+   * @return false when the node is a link whose target the current user's
+   *         session refuses to read, true for any other node and for a link whose
+   *         target no longer exists, which has no document left to read
+   */
+  private boolean isLinkTargetReadable(Node attachmentNode) throws RepositoryException {
+    if (!linkManager.isLink(attachmentNode)) {
+      return true;
+    }
+    try {
+      linkManager.getTarget(attachmentNode);
+      return true;
+    } catch (AccessDeniedException e) {
+      return false;
+    } catch (ItemNotFoundException e) {
+      return true;
+    }
   }
 
   public void addAttachmentEntityTypePlugin(AttachmentEntityTypePlugin attachmentEntityTypePlugin) {
