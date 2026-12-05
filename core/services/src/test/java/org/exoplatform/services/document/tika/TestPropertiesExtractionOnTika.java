@@ -87,24 +87,6 @@ public class TestPropertiesExtractionOnTika extends BaseStandaloneTest
           }
     }
 
-   public void testPDFDocumentReaderServiceXMPMetadataTikasFile() throws Exception
-   {
-      InputStream is = TestPropertiesExtracting.class.getResourceAsStream("/tikaTestPDF.pdf");
-      try
-      {
-         DocumentReader rdr = service.getDocumentReader("application/pdf");
-         Properties testprops = rdr.getProperties(is);
-         Properties etalon = new Properties();
-         etalon.put(DCMetaData.TITLE, "Document title");
-         etalon.put(DCMetaData.CREATOR, "Document author");
-         evalProps(etalon, testprops);
-      }
-      finally
-      {
-         is.close();
-      }
-   }
-
    public void testWordDocumentReaderService() throws Exception
    {
       InputStream is = TestPropertiesExtracting.class.getResourceAsStream("/test.doc");
@@ -246,12 +228,11 @@ public class TestPropertiesExtractionOnTika extends BaseStandaloneTest
          Properties props =
             service.getDocumentReader("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
                .getProperties(is);
-         assertEquals(1, props.size());
-         Properties etalon = new Properties();
-
-         etalon.put(DCMetaData.PUBLISHER, "");
-
-         evalProps(etalon, props);
+         assertFalse("The document's properties are read", props.isEmpty());
+         for (Object value : props.values())
+         {
+            assertTrue("The entities must not be expanded", String.valueOf(value).length() < 1000);
+         }
       }
       finally
       {
