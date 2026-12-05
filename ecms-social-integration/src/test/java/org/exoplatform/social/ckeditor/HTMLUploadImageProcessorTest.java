@@ -4,8 +4,10 @@ import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.Property;
+import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.jcr.Workspace;
 
@@ -17,21 +19,32 @@ import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.wcm.core.WCMService;
+import org.junit.After;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
+import org.mockito.MockedConstruction;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.container.PortalContainer;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityConstants;
+import org.exoplatform.services.wcm.utils.IdentitySessionProvider;
 import org.exoplatform.upload.UploadResource;
 import org.exoplatform.upload.UploadService;
 
 import java.io.*;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @RunWith(MockitoJUnitRunner.class)
 public class HTMLUploadImageProcessorTest {
@@ -71,6 +84,18 @@ public class HTMLUploadImageProcessorTest {
 
   @Mock
   private WCMService wcmService;
+
+  private static final Pattern EXPORT_MARKER = Pattern.compile("//-(.+?)-//");
+
+  private final List<Path> exportedFiles = new ArrayList<>();
+
+  @After
+  public void cleanUp() throws Exception {
+    ConversationState.setCurrent(null);
+    for (Path file : exportedFiles) {
+      Files.deleteIfExists(file);
+    }
+  }
 
   @Test
   public void shouldReturnSameContentWhenNoEmbeddedImage() throws Exception {
@@ -233,23 +258,150 @@ public class HTMLUploadImageProcessorTest {
     // Given
     HTMLUploadImageProcessorImpl imageProcessor = new HTMLUploadImageProcessorImpl(portalContainer, uploadService, repositoryService, linkManager, sessionProviderService,nodeHierarchyCreator,wcmService);
     String content = "<p>content with image: <img src=\"/portal/rest/images/repository/collaboration/123456\" /></p>";
-    Node node = mock(Node.class);
-    Property property = mock(Property.class);
+    stubExportContext();
+    Node node123456 = imageNode("image.png", "test data");
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("123456"))).thenReturn(node123456);
+    ConversationState.setCurrent(new ConversationState(new Identity("john")));
+    List<List<?>> constructorArguments = new ArrayList<>();
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class,
+                                                                                  (provider, context) -> constructorArguments.add(context.arguments()))) {
+      processedContent = imageProcessor.processImagesForExport(content);
+
+      // Then
+      assertEquals(1, providers.constructed().size());
+      IdentitySessionProvider provider = providers.constructed().get(0);
+      verify(wcmService).getReferencedContent(same(provider), eq("collaboration"), eq("123456"));
+      verify(provider).close();
+    }
+    assertEquals(1, constructorArguments.size());
+    assertSame(repositoryService, constructorArguments.get(0).get(0));
+    Identity exporter = (Identity) constructorArguments.get(0).get(1);
+    assertNotNull(exporter);
+    assertEquals("john", exporter.getUserId());
+    verify(sessionProviderService, never()).getSystemSessionProvider(any());
+    assertEquals("<p>content with image: <img src=\"//-image.png-//\" /></p>", processedContent);
+    assertEquals("test data", Files.readString(exportedFile(processedContent, 0)));
+  }
+
+  @Test
+  public void shouldReadExportedImagesAsAnonymousWhenTheThreadHasNoIdentity() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = new HTMLUploadImageProcessorImpl(portalContainer, uploadService, repositoryService, linkManager, sessionProviderService,nodeHierarchyCreator,wcmService);
+    String content = "<p><img src=\"/portal/rest/images/repository/collaboration/123456\" /></p>";
+    stubExportContext();
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("123456"))).thenReturn(null);
+    ConversationState.setCurrent(null);
+    List<List<?>> constructorArguments = new ArrayList<>();
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class,
+                                                                                  (provider, context) -> constructorArguments.add(context.arguments()))) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals(1, constructorArguments.size());
+    Identity exporter = (Identity) constructorArguments.get(0).get(1);
+    assertNotNull(exporter);
+    assertEquals(IdentityConstants.ANONIM, exporter.getUserId());
+    assertEquals(content, processedContent);
+  }
+
+  @Test
+  public void shouldLeaveOutExportedImageTheExporterCannotRead() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = new HTMLUploadImageProcessorImpl(portalContainer, uploadService, repositoryService, linkManager, sessionProviderService,nodeHierarchyCreator,wcmService);
+    String refusedAddress = "/portal/rest/images/repository/collaboration/aaa111";
+    String content = "<p><img src=\"" + refusedAddress + "\" /> and <img src=\"/portal/rest/images/repository/collaboration/bbb222\" /></p>";
+    stubExportContext();
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("aaa111"))).thenThrow(new AccessDeniedException("Access denied"));
+    Node nodeBbb222 = imageNode("image.png", "readable data");
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("bbb222"))).thenReturn(nodeBbb222);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals("<p><img src=\"" + refusedAddress + "\" /> and <img src=\"//-image.png-//\" /></p>", processedContent);
+    assertEquals(1, exportedFileNames(processedContent).size());
+    assertEquals("readable data", Files.readString(exportedFile(processedContent, 0)));
+  }
+
+  @Test
+  public void shouldKeepTheContentWhenTheExporterCannotReadAnyExportedImage() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = new HTMLUploadImageProcessorImpl(portalContainer, uploadService, repositoryService, linkManager, sessionProviderService,nodeHierarchyCreator,wcmService);
+    String content = "<p><img src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>";
+    stubExportContext();
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("aaa111"))).thenThrow(new AccessDeniedException("Access denied"));
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals(content, processedContent);
+  }
+
+  @Test
+  public void shouldCloseTheExporterSessionProviderWhenTheExportFails() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = new HTMLUploadImageProcessorImpl(portalContainer, uploadService, repositoryService, linkManager, sessionProviderService,nodeHierarchyCreator,wcmService);
+    String content = "<p><img src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>";
+    stubExportContext();
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("aaa111"))).thenThrow(new RepositoryException("failure"));
+    ConversationState.setCurrent(new ConversationState(new Identity("john")));
+
+    // When
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class)) {
+      assertThrows(IllegalArgumentException.class, () -> imageProcessor.processImagesForExport(content));
+
+      // Then
+      verify(providers.constructed().get(0)).close();
+    }
+  }
+
+  private void stubExportContext() throws Exception {
     when(portalContainer.getName()).thenReturn("portal");
     when(portalContainer.getRestContextName()).thenReturn("rest");
     when(repositoryService.getCurrentRepository()).thenReturn(repository);
     when(repository.getConfiguration()).thenReturn(repositoryEntry);
     when(repositoryEntry.getName()).thenReturn("repository");
-    when(wcmService.getReferencedContent(any(), anyString(),anyString() )).thenReturn(node);
-    when(node.getNode(anyString())).thenReturn(node);
-    when(node.getName()).thenReturn("image.png");
-    when(node.getProperty(anyString())).thenReturn(property);
-    when(property.getStream()).thenReturn(new ByteArrayInputStream("test data".getBytes()));
+  }
 
-    // When
-    String processedContent = imageProcessor.processImagesForExport(content);
+  private Node imageNode(String name, String data) throws Exception {
+    Node node = mock(Node.class);
+    Node contentNode = mock(Node.class);
+    Property property = mock(Property.class);
+    when(node.getName()).thenReturn(name);
+    when(node.getNode("jcr:content")).thenReturn(contentNode);
+    when(contentNode.getProperty("jcr:data")).thenReturn(property);
+    when(property.getStream()).thenAnswer(invocation -> new ByteArrayInputStream(data.getBytes()));
+    return node;
+  }
 
-    // Then
-    assertTrue(processedContent.matches("<p>content with image: <img src=\"//-image.png-//\" /></p>"));
+  private List<String> exportedFileNames(String exportedContent) {
+    List<String> names = new ArrayList<>();
+    Matcher matcher = EXPORT_MARKER.matcher(exportedContent);
+    while (matcher.find()) {
+      names.add(matcher.group(1));
+      exportedFiles.add(Path.of(System.getProperty("java.io.tmpdir"), matcher.group(1)));
+    }
+    return names;
+  }
+
+  private Path exportedFile(String exportedContent, int index) {
+    return Path.of(System.getProperty("java.io.tmpdir"), exportedFileNames(exportedContent).get(index));
   }
 }
