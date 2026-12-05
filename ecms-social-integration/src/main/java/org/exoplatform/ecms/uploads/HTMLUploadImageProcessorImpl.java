@@ -6,6 +6,7 @@ import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -25,8 +26,12 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.core.WCMService;
+import org.exoplatform.services.wcm.utils.IdentitySessionProvider;
 import org.exoplatform.social.common.service.HTMLUploadImageProcessor;
 import org.exoplatform.upload.UploadResource;
 import org.exoplatform.upload.UploadService;
@@ -524,7 +529,10 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
 
   /**
    * Process the given HTML content, export Files and replace URLs in the HTML
-   * content with files name
+   * content with files name. Each file is read in a session of the exporter,
+   * the identity of the current thread, or the anonymous one when the thread
+   * has none: an image the exporter cannot read is left out, and its address
+   * stays as it is in the returned content.
    * 
    * @param content_ The HTML content
    * @return The updated HTML content with the images names
@@ -536,7 +544,7 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
     try {
       Map<String, String> urlToReplaces = new HashMap<>();
       String content = content_;
-      sessionProvider = sessionProviderService.getSystemSessionProvider(null);
+      sessionProvider = new IdentitySessionProvider(repositoryService, getExporterIdentity());
       String restUploadUrl = "/" + portalContainer.getName() + "/" + portalContainer.getRestContextName() + "/images/"
           + getRepositoryName() + "/";
       while (content.contains(restUploadUrl)) {
@@ -559,10 +567,12 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
             }
             urlToReplaces.put(urlToReplace, IMAGE_URL_REPLACEMENT_PREFIX + tempFile.getName() + IMAGE_URL_REPLACEMENT_SUFFIX);
           }
-          content = content.replace(urlToReplace, "");
+        } catch (AccessDeniedException e) {
+          LOG.debug("The exporter cannot read the node {} of workspace {}: its address is left as it is", nodeIdentifier, workspace);
         } catch (Exception e) {
           throw new IllegalArgumentException("Cannot create the image from workspace: "+workspace+" node id "+nodeIdentifier,e);
         }
+        content = content.replace(urlToReplace, "");
         if(check_content.equals(content)){
           break;
         }
@@ -572,8 +582,17 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
       }
     } catch (Exception e) {
       throw new IllegalArgumentException("Cannot process the content", e);
+    } finally {
+      if (sessionProvider != null) {
+        sessionProvider.close();
+      }
     }
     return content_;
+  }
+
+  private Identity getExporterIdentity() {
+    ConversationState state = ConversationState.getCurrent();
+    return state == null || state.getIdentity() == null ? new Identity(IdentityConstants.ANONIM) : state.getIdentity();
   }
 
   private String replaceUrl(String body, Map<String, String> urlToReplaces) {
