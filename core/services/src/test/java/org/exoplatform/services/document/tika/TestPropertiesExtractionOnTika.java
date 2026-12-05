@@ -228,6 +228,7 @@ public class TestPropertiesExtractionOnTika extends BaseStandaloneTest
          Properties props =
             service.getDocumentReader("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
                .getProperties(is);
+         assertFalse("The document's properties are read", props.isEmpty());
          for (Object value : props.values())
          {
             assertTrue("The entities must not be expanded", String.valueOf(value).length() < 1000);
