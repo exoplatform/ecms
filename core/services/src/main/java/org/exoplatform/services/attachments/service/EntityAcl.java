@@ -28,7 +28,7 @@ interface EntityAcl {
 
   /**
    * @return true when the document's own right to remove is also required to
-   *         detach
+   *         detach, false when the right to read it is the one required
    */
   boolean requiresJcrToDetach();
 }
