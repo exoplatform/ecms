@@ -39,6 +39,7 @@ import org.exoplatform.services.cms.documents.TestDocumentService;
 import org.exoplatform.services.cms.documents.TestDocumentTypeService;
 import org.exoplatform.services.cms.documents.impl.DocumentEditorProviderImplTest;
 import org.exoplatform.services.cms.documents.impl.DocumentServiceImplTest;
+import org.exoplatform.services.cms.impl.UtilsHiddenInTrashTest;
 import org.exoplatform.services.cms.impl.UtilsTest;
 import org.exoplatform.services.cms.link.TestNodeFinder;
 import org.exoplatform.services.cms.lock.impl.LockServiceImplStartTest;
@@ -144,7 +145,8 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   TestPropertiesExtracting.class,
   TestTextPlainDocumentReader.class,
   TestXMLDocumentReader.class,
-  UtilsTest.class
+  UtilsTest.class,
+  UtilsHiddenInTrashTest.class
 })
 @ConfigTestCase(BaseWCMTestCase.class)
 public class BaseWCMTestSuite extends BaseExoContainerTestSuite {

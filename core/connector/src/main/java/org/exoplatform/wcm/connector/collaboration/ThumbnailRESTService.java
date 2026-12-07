@@ -47,7 +47,6 @@ import org.exoplatform.services.jcr.impl.core.NodeImpl;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.rest.resource.ResourceContainer;
-import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 
 /**
@@ -420,26 +419,11 @@ public class ThumbnailRESTService implements ResourceContainer {
   }
 
   /**
-   * Whether a node is out of the reach of the current user because it is in the
-   * trash, which only the platform administrators read; true when it can't be
-   * tested.
-   */
-  private static boolean isHiddenInTrash(Node node) {
-    ConversationState state = ConversationState.getCurrent();
-    try {
-      return Utils.isHiddenInTrash(node, state == null ? null : state.getIdentity());
-    } catch (RepositoryException e) {
-      LOG.warn("Cannot tell whether a node is in the trash, its thumbnail is not served", e);
-      return true;
-    }
-  }
-
-  /**
    * Whether a node, or the node it links to, is out of the reach of the current
    * user, or missing: it is then answered as not found.
    */
   private boolean isHiddenWithItsTarget(Node node) throws Exception {
-    return node == null || isHiddenInTrash(node) || isHiddenInTrash(getTargetNode(node));
+    return node == null || Utils.isHiddenInTrash(node) || Utils.isHiddenInTrash(getTargetNode(node));
   }
 
   private Node getTargetNode(Node showingNode) throws Exception {

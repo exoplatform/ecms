@@ -364,6 +364,27 @@ public class Utils {
   }
 
   /**
+   * Whether a node is out of the reach of the current user because it is in the
+   * trash, as {@link #isHiddenInTrash(Node, Identity)} tells it for the identity
+   * of the current conversation state, which is missing out of a request. It is
+   * true too when the node can't be tested, so that a caller that answers a
+   * hidden node as not found answers a node it cannot test the same way.
+   *
+   * @param node the node a request asks for
+   * @return true when the node is hidden from the current user, or when it
+   *         can't be tested
+   */
+  public static boolean isHiddenInTrash(Node node) {
+    ConversationState state = ConversationState.getCurrent();
+    try {
+      return isHiddenInTrash(node, state == null ? null : state.getIdentity());
+    } catch (RepositoryException e) {
+      LOG.warn("Cannot tell whether a node is in the trash, it is handled as hidden", e);
+      return true;
+    }
+  }
+
+  /**
    * Whether a node is in the trash, a version being told by the node it
    * versions: true when that node cannot be found.
    */
