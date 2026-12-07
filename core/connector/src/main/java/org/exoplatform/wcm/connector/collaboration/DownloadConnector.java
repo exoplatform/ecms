@@ -17,6 +17,7 @@ import javax.ws.rs.GET;
 import javax.ws.rs.Path;
 import javax.ws.rs.PathParam;
 import javax.ws.rs.QueryParam;
+import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import java.io.InputStream;
@@ -35,6 +36,13 @@ import java.nio.charset.StandardCharsets;
 public class DownloadConnector implements ResourceContainer{
 
   private static final Log LOG = ExoLogger.getLogger(DownloadConnector.class.getName());
+
+  /**
+   * The Cache-Control of the download answer: the file is read in the caller's
+   * session, so a shared cache must not keep it for another caller.
+   */
+  private static final String CACHE_CONTROL_PRIVATE = "private";
+
   /**
    * Returns to browser a stream got from _jcr\:content_/_jcr\:data_ for downloading the content of the node.
    *
@@ -98,6 +106,7 @@ public class DownloadConnector implements ResourceContainer{
       mimeType = node.getNode("jcr:content").getProperty("jcr:mimeType").getString();
     }
     return Response.ok(is, mimeType)
+          .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
           .header("Content-Disposition","attachment; filename=\"" + fileName + "\"; filename*=UTF-8''" + fileName)
             .build();
   }

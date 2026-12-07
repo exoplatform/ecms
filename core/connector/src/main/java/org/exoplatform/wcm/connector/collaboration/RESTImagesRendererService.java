@@ -32,6 +32,7 @@ import javax.ws.rs.HeaderParam;
 import javax.ws.rs.Path;
 import javax.ws.rs.PathParam;
 import javax.ws.rs.QueryParam;
+import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 
 import org.exoplatform.common.http.HTTPStatus;
@@ -69,6 +70,12 @@ public class RESTImagesRendererService implements ResourceContainer{
 
   /** The Constant IF_MODIFIED_SINCE_DATE_FORMAT. */
   private static final String IF_MODIFIED_SINCE_DATE_FORMAT = "EEE, dd MMM yyyy HH:mm:ss z";
+
+  /**
+   * The Cache-Control of every image answer: the image is read in the caller's
+   * session, so a shared cache must not keep it for another caller.
+   */
+  private static final String CACHE_CONTROL_PRIVATE = "private";
 
   /** Default mime type **/
   private static String DEFAULT_MIME_TYPE = "image/jpg";
@@ -126,7 +133,7 @@ public class RESTImagesRendererService implements ResourceContainer{
         }
 
         if (ifModifiedSince != null && isModified(ifModifiedSince, dataNode) == false) {
-          return Response.notModified().build();
+          return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
         }
 
         DateFormat dateFormat = new SimpleDateFormat(IF_MODIFIED_SINCE_DATE_FORMAT);
@@ -137,16 +144,22 @@ public class RESTImagesRendererService implements ResourceContainer{
           mimeType = jcrContentNode.getProperty(PROPERTY_MIME_TYPE).getString();
         }
         InputStream jcrData = jcrContentNode.getProperty("jcr:data").getStream();
-        return Response.ok(jcrData, mimeType).header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date())).build();
+        return Response.ok(jcrData, mimeType)
+                       .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
+                       .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                       .build();
       }
 
       if (ifModifiedSince != null && isModified(ifModifiedSince, node) == false) {
-        return Response.notModified().build();
+        return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
       }
 
       DateFormat dateFormat = new SimpleDateFormat(IF_MODIFIED_SINCE_DATE_FORMAT);
       InputStream jcrData = node.getProperty(param).getStream();
-      return Response.ok(jcrData, DEFAULT_MIME_TYPE).header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date())).build();
+      return Response.ok(jcrData, DEFAULT_MIME_TYPE)
+                     .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
+                     .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                     .build();
 
     } catch (PathNotFoundException e) {
       return Response.status(HTTPStatus.NOT_FOUND).build();

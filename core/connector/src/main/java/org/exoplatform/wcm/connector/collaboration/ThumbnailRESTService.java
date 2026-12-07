@@ -28,6 +28,7 @@ import javax.ws.rs.GET;
 import javax.ws.rs.HeaderParam;
 import javax.ws.rs.Path;
 import javax.ws.rs.PathParam;
+import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 
 import org.exoplatform.container.component.ComponentPlugin;
@@ -70,6 +71,12 @@ public class ThumbnailRESTService implements ResourceContainer {
 
   /** The Constant IF_MODIFIED_SINCE_DATE_FORMAT. */
   public static final String IF_MODIFIED_SINCE_DATE_FORMAT = "EEE, dd MMM yyyy HH:mm:ss z";
+
+  /**
+   * The Cache-Control of every thumbnail answer: the thumbnail is read in the
+   * caller's session, so a shared cache must not keep it for another caller.
+   */
+  private static final String CACHE_CONTROL_PRIVATE = "private";
 
   private final RepositoryService repositoryService_;
   private final ThumbnailService thumbnailService_;
@@ -235,7 +242,10 @@ public class ThumbnailRESTService implements ResourceContainer {
                                  @HeaderParam("If-Modified-Since") String ifModifiedSince) throws Exception {
     DateFormat dateFormat = new SimpleDateFormat(IF_MODIFIED_SINCE_DATE_FORMAT);
     if (!thumbnailService_.isEnableThumbnail())
-      return Response.ok().header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date())).build();
+      return Response.ok()
+                     .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
+                     .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                     .build();
     Node showingNode = getShowingNode(workspaceName, nodePath);
     Node targetNode = getTargetNode(showingNode);
     if (targetNode.isNodeType("nt:file") || targetNode.isNodeType("nt:resource")) {
@@ -251,7 +261,7 @@ public class ThumbnailRESTService implements ResourceContainer {
 
         // Check if cached resource has not been modifed, return 304 code
         if (ifModifiedSinceDate.getTime() >= lastModifiedDate.getTime()) {
-          return Response.notModified().build();
+          return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
         }
       }
 
@@ -261,14 +271,19 @@ public class ThumbnailRESTService implements ResourceContainer {
           ThumbnailPlugin thumbnailPlugin = (ThumbnailPlugin) plugin;
           if (thumbnailPlugin.getMimeTypes().contains(mimeType)) {
             InputStream inputStream = content.getProperty("jcr:data").getStream();
-            return Response.ok(inputStream, "image").header(LAST_MODIFIED_PROPERTY,
-                                                            dateFormat.format(new Date())).build();
+            return Response.ok(inputStream, "image")
+                           .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
+                           .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                           .build();
           }
         }
       }
     }
 
-    return Response.ok().header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date())).build();
+    return Response.ok()
+                   .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
+                   .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                   .build();
   }
 
 
@@ -276,7 +291,10 @@ public class ThumbnailRESTService implements ResourceContainer {
       String propertyName, String ifModifiedSince) throws Exception {
     DateFormat dateFormat = new SimpleDateFormat(IF_MODIFIED_SINCE_DATE_FORMAT);
     if (!thumbnailService_.isEnableThumbnail())
-      return Response.ok().header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date())).build();
+      return Response.ok()
+                     .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
+                     .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                     .build();
     Node targetNode = getTargetNode(imageNode);
     Node parentNode = null;
     try {
@@ -317,15 +335,17 @@ public class ThumbnailRESTService implements ResourceContainer {
 
               // Check if cached resource has not been modifed, return 304 code
               if (ifModifiedSinceDate.getTime() >= lastModifiedDate.getTime()) {
-                return Response.notModified().build();
+                return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
               }
             }
             InputStream inputStream = null;
             if(thumbnailNode.hasProperty(propertyName)) {
               inputStream = thumbnailNode.getProperty(propertyName).getStream();
             }
-            return Response.ok(inputStream, "image").header(LAST_MODIFIED_PROPERTY,
-                                                            dateFormat.format(new Date())).build();
+            return Response.ok(inputStream, "image")
+                           .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
+                           .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                           .build();
           }
         }
       }
@@ -352,18 +372,23 @@ public class ThumbnailRESTService implements ResourceContainer {
 
           // Check if cached resource has not been modified, return 304 code
           if (ifModifiedSinceDate.getTime() >= lastModifiedDate.getTime()) {
-            return Response.notModified().build();
+            return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
           }
         }
 
         if(thumbnailNode.hasProperty(propertyName)) {
           InputStream inputStream = thumbnailNode.getProperty(propertyName).getStream();
-          return Response.ok(inputStream, "image").header(LAST_MODIFIED_PROPERTY,
-                                                          dateFormat.format(new Date())).build();
+          return Response.ok(inputStream, "image")
+                         .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
+                         .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                         .build();
         }
       }
     }
-    return Response.ok().header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date())).build();
+    return Response.ok()
+                   .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
+                   .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                   .build();
   }
 
   private String getNodePath(String nodePath) throws Exception {
