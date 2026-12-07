@@ -136,6 +136,7 @@ public class PDFViewerRESTService implements ResourceContainer {
       ManageableRepository repository = repositoryService_.getCurrentRepository();
       Session userSession = sessionProvider.getSession(wsName, repository);
       currentNode = userSession.getNodeByUUID(uuid);
+      refuseNodeInTheTrash(currentNode, conversationState.getIdentity(), uuid);
       fileName = Utils.getTitle(currentNode);
       File pdfFile = getPDFDocumentFile(currentNode, repoName);
       is = new FileInputStream(pdfFile);
@@ -176,6 +177,7 @@ public class PDFViewerRESTService implements ResourceContainer {
       ManageableRepository repository = repositoryService_.getCurrentRepository();
       Session session = sessionProvider.getSession(wsName, repository);
       Node currentNode = session.getNodeByUUID(uuid);
+      refuseNodeInTheTrash(currentNode, conversationState.getIdentity(), uuid);
       String lastModified = (String) pdfCache.get(new ObjectKey(bd1.append(bd.toString())
                                                                 .append("/jcr:lastModified").toString()));
       String baseVersion = (String) pdfCache.get(new ObjectKey(bd2.append(bd.toString())
@@ -212,6 +214,22 @@ public class PDFViewerRESTService implements ResourceContainer {
     CacheControl cacheControl = new CacheControl();
     cacheControl.setPrivate(true);
     return cacheControl;
+  }
+
+  /**
+   * A node in the trash is answered as one the caller cannot read, but to a
+   * platform administrator, and so is a node that can't be tested.
+   */
+  private static void refuseNodeInTheTrash(Node node, Identity identity, String uuid) throws ItemNotFoundException {
+    boolean hidden;
+    try {
+      hidden = Utils.isHiddenInTrash(node, identity);
+    } catch (RepositoryException e) {
+      throw new ItemNotFoundException(uuid, e);
+    }
+    if (hidden) {
+      throw new ItemNotFoundException(uuid);
+    }
   }
 
   private static CacheControl noStore() {

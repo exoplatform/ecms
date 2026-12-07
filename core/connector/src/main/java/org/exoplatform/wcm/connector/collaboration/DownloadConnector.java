@@ -2,16 +2,19 @@ package org.exoplatform.wcm.connector.collaboration;
 
 import org.exoplatform.common.http.HTTPStatus;
 import org.exoplatform.ecm.utils.text.Text;
+import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.rest.resource.ResourceContainer;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 
 import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.PathNotFoundException;
+import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.ws.rs.GET;
 import javax.ws.rs.Path;
@@ -77,6 +80,9 @@ public class DownloadConnector implements ResourceContainer{
     }
     try {
       node = (Node) session.getItem(path);
+      if (isHiddenInTrash(node)) {
+        return Response.status(HTTPStatus.NOT_FOUND).build();
+      }
       fileName = node.getName();
       if (node.hasProperty("exo:title")){
         fileName = node.getProperty("exo:title").getString();
@@ -109,5 +115,20 @@ public class DownloadConnector implements ResourceContainer{
           .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
           .header("Content-Disposition","attachment; filename=\"" + fileName + "\"; filename*=UTF-8''" + fileName)
             .build();
+  }
+
+  /**
+   * Whether a node is out of the reach of the current user because it is in the
+   * trash, which only the platform administrators read; true when it can't be
+   * tested.
+   */
+  private static boolean isHiddenInTrash(Node node) {
+    ConversationState state = ConversationState.getCurrent();
+    try {
+      return Utils.isHiddenInTrash(node, state == null ? null : state.getIdentity());
+    } catch (RepositoryException e) {
+      LOG.warn("Cannot tell whether a node is in the trash, it is not downloaded", e);
+      return true;
+    }
   }
 }

@@ -25,6 +25,7 @@ import java.util.Date;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.PathNotFoundException;
+import javax.jcr.RepositoryException;
 import javax.jcr.version.VersionHistory;
 import javax.ws.rs.DefaultValue;
 import javax.ws.rs.GET;
@@ -36,12 +37,14 @@ import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 
 import org.exoplatform.common.http.HTTPStatus;
+import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.rest.resource.ResourceContainer;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.core.WCMService;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
@@ -116,7 +119,7 @@ public class RESTImagesRendererService implements ResourceContainer{
       SessionProvider sessionProvider = sessionProviderService.getSessionProvider(null);
       WCMService wcmService = WCMCoreUtils.getService(WCMService.class);
       Node node = wcmService.getReferencedContent(sessionProvider, workspaceName, nodeIdentifier);
-      if (node == null) return Response.status(HTTPStatus.NOT_FOUND).build();
+      if (node == null || isHiddenInTrash(node)) return Response.status(HTTPStatus.NOT_FOUND).build();
 
       if ("file".equals(param)) {
         Node dataNode = null;
@@ -128,6 +131,7 @@ public class RESTImagesRendererService implements ResourceContainer{
           dataNode = sessionProvider.getSession(workspaceName,
                                                 repositoryService.getCurrentRepository())
                                     .getNodeByUUID(versionableUUID);
+          if (isHiddenInTrash(dataNode)) return Response.status(HTTPStatus.NOT_FOUND).build();
         }else {
           return Response.status(HTTPStatus.NOT_FOUND).build();
         }
@@ -150,6 +154,10 @@ public class RESTImagesRendererService implements ResourceContainer{
                        .build();
       }
 
+      if (param.indexOf('/') >= 0) {
+        // the route reads only a property of the node it is asked for
+        return Response.status(HTTPStatus.NOT_FOUND).build();
+      }
       if (ifModifiedSince != null && isModified(ifModifiedSince, node) == false) {
         return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
       }
@@ -170,6 +178,21 @@ public class RESTImagesRendererService implements ResourceContainer{
         LOG.error("Error when serveImage: ", e);
       }
       return Response.serverError().build();
+    }
+  }
+
+  /**
+   * Whether a node is out of the reach of the current user because it is in the
+   * trash, which only the platform administrators read; true when it can't be
+   * tested.
+   */
+  private static boolean isHiddenInTrash(Node node) {
+    ConversationState state = ConversationState.getCurrent();
+    try {
+      return Utils.isHiddenInTrash(node, state == null ? null : state.getIdentity());
+    } catch (RepositoryException e) {
+      LOG.warn("Cannot tell whether an image node is in the trash, it is not served", e);
+      return true;
     }
   }
 
