@@ -1363,6 +1363,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     Set<String> notPutBack = new LinkedHashSet<>();
     notPutBack.add(access.uuid());
     notPutBack.addAll(access.descendantsPermissions().keySet());
+    boolean listsPutBack = false;
     try {
       systemSession = repositoryService.getCurrentRepository().getSystemSession(access.workspace());
       node = systemSession.getNodeByUUID(access.uuid());
@@ -1390,6 +1391,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       notPutBack.remove(access.uuid());
       // After the document's own list: a node that reads its folder's list reads the one just put back
       keepDescendantsAccess(systemSession, access, notPutBack);
+      listsPutBack = true;
       if (mixinChange) {
         node.checkin();
       }
@@ -1397,10 +1399,16 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       if (checkedOutHere) {
         checkInAgain(systemSession, node, e);
       }
-      LOG.error("Checkout of document {} cancelled, but its access list could not be kept: the access lists of the nodes {} were not put back and may keep the lists of the restored version",
-                access.uuid(),
-                notPutBack,
-                e);
+      if (listsPutBack) {
+        LOG.error("Checkout of document {} cancelled and its access lists put back, but its check-in failed",
+                  access.uuid(),
+                  e);
+      } else {
+        LOG.error("Checkout of document {} cancelled, but its access list could not be kept: the access lists of the nodes {} were not put back and may keep the lists of the restored version",
+                  access.uuid(),
+                  notPutBack,
+                  e);
+      }
       recordFailure(access);
       throw e instanceof RuntimeException re ? re : new IllegalStateException(e);
     } finally {

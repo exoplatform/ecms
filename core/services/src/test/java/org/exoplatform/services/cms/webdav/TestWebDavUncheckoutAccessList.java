@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
+import javax.jcr.InvalidItemStateException;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.ws.rs.core.Response;
@@ -536,6 +537,48 @@ public class TestWebDavUncheckoutAccessList extends BaseWCMTestCase {
   }
 
   /**
+   * Once every list is put back, the check-in of a document whose
+   * private-access mixin changes fails: the error says its check-in failed,
+   * and names no node. Only a repository error reaches that check-in in
+   * production; the harness reaches it with saves that return without saving,
+   * which the cancel counts as put back and which leave the pending changes
+   * the engine's check-in refuses (NodeImpl#checkin). Mutant: the nodes'
+   * message whatever is left to put back.
+   */
+  public void testACancelWhoseCheckInFailsOnceItsListsArePutBackSaysSo() throws Exception {
+    Node document = addVersionedFile("not-checked-in.txt");
+    document.checkin();
+    document.checkout();
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermissions(Map.of(CANCELLER, EDIT, MEMBER, READ));
+    session.save();
+    String uuid = document.getUUID();
+    Logger logger = (Logger) LoggerFactory.getLogger(WebDavServiceImpl.class.getName());
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    Level level = logger.getLevel();
+    logger.setLevel(Level.ERROR);
+
+    // every save returns without saving: the first check-in then meets pending changes
+    try {
+      cancelFailing("not-checked-in.txt", 0, 0, guardReadingTheDrive(null), mock(ArrivalFailureRecorder.class));
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(level);
+    }
+
+    String message = appender.list.stream()
+                                  .filter(event -> event.getLevel() == Level.ERROR)
+                                  .map(ILoggingEvent::getFormattedMessage)
+                                  .filter(text -> text.contains("Checkout of document " + uuid))
+                                  .findFirst()
+                                  .orElseThrow(() -> new AssertionError("no error names the document: " + appender.list));
+    assertTrue(message, message.contains("its check-in failed"));
+    assertFalse(message, message.contains("were not put back"));
+  }
+
+  /**
    * @return what the cancel's error says after "the nodes ": the nodes whose
    *         list is not put back, and the rest of the message
    */
@@ -596,9 +639,10 @@ public class TestWebDavUncheckoutAccessList extends BaseWCMTestCase {
 
   /**
    * Cancels the checkout through a repository whose system sessions, after
-   * the first one, which reads the lists, refuse their refusedSave-th save;
-   * the refusedSession-th system session asked for cannot be opened, none for
-   * 0. The failure reaches the caller.
+   * the first one, which reads the lists, refuse their refusedSave-th save, or,
+   * for 0, return from every save without saving, as a save that loses its
+   * changes; the refusedSession-th system session asked for cannot be opened,
+   * none for 0. The failure reaches the caller.
    */
   private void cancelFailing(String fileName,
                              int refusedSave,
@@ -627,6 +671,9 @@ public class TestWebDavUncheckoutAccessList extends BaseWCMTestCase {
       SessionImpl failingSession = spy(systemSession);
       AtomicInteger saves = new AtomicInteger();
       doAnswer(save -> {
+        if (refusedSave == 0) {
+          return null;
+        }
         if (saves.incrementAndGet() == refusedSave) {
           throw new RepositoryException("refused");
         }
@@ -645,7 +692,12 @@ public class TestWebDavUncheckoutAccessList extends BaseWCMTestCase {
       failingWebDav.uncheckout(REPO_NAME, "collaboration/Users/uncheckoutFolder/" + fileName, null, null);
       fail("The failure must reach the caller");
     } catch (IllegalStateException e) {
-      assertEquals("refused", e.getCause().getMessage());
+      if (refusedSave > 0) {
+        assertEquals("refused", e.getCause().getMessage());
+      } else {
+        // the check-in refuses the changes the saves left pending
+        assertTrue(String.valueOf(e.getCause()), e.getCause() instanceof InvalidItemStateException);
+      }
     } finally {
       applySystemSession();
     }
