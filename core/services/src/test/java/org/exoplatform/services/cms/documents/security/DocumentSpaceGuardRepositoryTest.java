@@ -213,14 +213,12 @@ public class DocumentSpaceGuardRepositoryTest extends BaseWCMTestCase {
   }
 
   /**
-   * The engine fact the WebDAV version restore relies on: a node read through
-   * a session before a restore that another session runs keeps the list it was
-   * read with, even after refresh(false); read again by its id through that
-   * session, the same node, which the session pools, is reloaded and shows the
-   * restored list; the list put back through it, which checks the restored
-   * document out first, is what a third session reads. WebDavServiceImplArrivalTest and
-   * WebDavServiceImplAccessListTest pin that the WebDAV restore reads it again
-   * after the restore.
+   * An engine fact: a node read through a session before a restore that
+   * another session runs keeps the list it was read with, even after
+   * refresh(false); read again by its id through that session, the same node,
+   * which the session pools, is reloaded and shows the restored list; the list
+   * put back through it, which checks the restored document out first, is what
+   * a third session reads.
    */
   public void testANodeReadBeforeARestoreInAnotherSessionKeepsItsListAfterRefreshUntilReadAgainById() throws Exception {
     Node testNode = addNewNode("GuardRestoreReadNode");
