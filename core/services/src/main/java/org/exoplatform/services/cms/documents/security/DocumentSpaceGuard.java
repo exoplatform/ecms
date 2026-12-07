@@ -243,8 +243,9 @@ public class DocumentSpaceGuard {
    * document's access list made by a request whose entries are not told apart,
    * the WebDAV ACL method. "Limit Access Management" decides as
    * {@link #canManageAccess}, then "Keep documents inside the space" refuses
-   * every such change, since the list may hold an entry outside the space. A refusal is logged with its
-   * channel; a document whose space or settings cannot be read is refused.
+   * every such change, since the list may hold an entry outside the space. A
+   * refusal is logged with its channel; a document whose space or settings
+   * cannot be read is refused.
    *
    * @param document a document, a version, a symlink or a folder
    * @param username the user changing the access list
