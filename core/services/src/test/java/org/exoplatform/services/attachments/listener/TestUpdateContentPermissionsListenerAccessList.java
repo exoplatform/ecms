@@ -46,8 +46,10 @@ import org.exoplatform.social.core.space.model.Space;
 /**
  * A change of an article's permissions gives its attachments the read right of
  * its spaces and of all users without taking away any other right those
- * identities hold on them, and only on the nodes the user who changes the
- * permissions can read, on real JCR nodes.
+ * identities hold on them. The space's right is given on the nodes the user who
+ * changes the permissions can read, and the right of all users is given or
+ * taken away only on the nodes whose permissions that user can change, on real
+ * JCR nodes.
  */
 public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestCase {
 
@@ -57,7 +59,7 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
 
   private static final String   ENTITY_TYPE = "WIKI_DRAFT_PAGES";
 
-  /** The user who changes the permissions: a plain member of the platform */
+  /** The user who changes the permissions: a plain member of the platform, who reads and edits the fixture's files */
   private static final String   USER        = "articlePublisher";
 
   private static final String[] READ_ONLY   = { PermissionType.READ };
@@ -89,12 +91,12 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
     folder.addMixin("exo:privilegeable");
     container.getComponentInstanceOfType(IdentityRegistry.class)
              .register(new Identity(USER, Set.of(new MembershipEntry("/platform/users", "member"))));
-    ((ExtendedNode) folder).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, READ_ONLY));
+    ((ExtendedNode) folder).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, EDIT));
     // a file that reads its folder's access list, and one that holds its own
     inherited = addFile(folder, "inherited.txt");
     own = addFile(folder, "own.txt");
     own.addMixin("exo:privilegeable");
-    ((ExtendedNode) own).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, READ_ONLY));
+    ((ExtendedNode) own).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, EDIT));
     // a file whose own list gives the space every right but the read one
     partial = addFile(folder, "partial.txt");
     partial.addMixin("exo:privilegeable");
@@ -102,7 +104,7 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
                                                    new String[] { PermissionType.ADD_NODE, PermissionType.SET_PROPERTY,
                                                        PermissionType.REMOVE },
                                                    USER,
-                                                   READ_ONLY));
+                                                   EDIT));
     // a file the user has no right on
     restricted = addFile(folder, "restricted.txt");
     restricted.addMixin("exo:privilegeable");
@@ -193,8 +195,8 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
       session.refresh(false);
       assertEquals(audience, restrictedBefore, accessListOf(nodeAt("restricted.txt")));
       assertEquals(audience, inheritedRestrictedBefore, accessListOf(nodeAt("restrictedFolder/inheritedRestricted.txt")));
-      // the user reads the file, gives it to all users, and cannot change its permissions to take that away
-      assertEquals(audience, Set.of(PermissionType.READ), permissionsOf(nodeAt("inherited.txt"), "any"));
+      // the user reads the file and can change its permissions: it follows the audience
+      assertEquals(audience, "all".equals(audience) ? Set.of(PermissionType.READ) : Set.of(), permissionsOf(nodeAt("inherited.txt"), "any"));
     }
   }
 
@@ -244,6 +246,33 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
     assertEquals(readOnlyBefore, accessListOf(nodeAt("public/readOnly.txt")));
     assertTrue(permissionsOf(nodeAt("public/changeable.txt"), "any").isEmpty());
     assertEquals(EDIT_SET, permissionsOf(nodeAt("public/changeable.txt"), SPACE_ENTRY));
+  }
+
+  public void testAnAllUsersAudienceGivesNoReadRightToAFileTheUserCannotChangeThePermissionsOf() throws Exception {
+    // files the user reads, through their folder's list or their own, without the right to change either
+    Node readOnlyFolder = folder.addNode("readOnlyFolder", "nt:unstructured");
+    readOnlyFolder.addMixin("exo:privilegeable");
+    ((ExtendedNode) readOnlyFolder).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, READ_ONLY));
+    Node readOnlyInherited = addFile(readOnlyFolder, "readOnlyInherited.txt");
+    Node readOnlyOwn = addFile(readOnlyFolder, "readOnlyOwn.txt");
+    readOnlyOwn.addMixin("exo:privilegeable");
+    ((ExtendedNode) readOnlyOwn).setPermissions(Map.of(SPACE_ENTRY, EDIT, USER, READ_ONLY));
+    session.save();
+    // the file the user can change the permissions of comes after them, in the same event
+    when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(readOnlyInherited.getPath()),
+                                                                                       attachment(readOnlyOwn.getPath()),
+                                                                                       attachment(own.getPath())));
+    String inheritedBefore = accessListOf(readOnlyInherited);
+    String ownBefore = accessListOf(readOnlyOwn);
+
+    listener.onEvent(event("all"));
+
+    session.refresh(false);
+    assertEquals(inheritedBefore, accessListOf(nodeAt("readOnlyFolder/readOnlyInherited.txt")));
+    assertEquals(ownBefore, accessListOf(nodeAt("readOnlyFolder/readOnlyOwn.txt")));
+    assertTrue(permissionsOf(nodeAt("readOnlyFolder/readOnlyInherited.txt"), "any").isEmpty());
+    assertTrue(permissionsOf(nodeAt("readOnlyFolder/readOnlyOwn.txt"), "any").isEmpty());
+    assertEquals(Set.of(PermissionType.READ), permissionsOf(nodeAt("own.txt"), "any"));
   }
 
   /**
@@ -308,7 +337,7 @@ public class TestUpdateContentPermissionsListenerAccessList extends BaseWCMTestC
   public void testAUserWhoIsNotConnectedIsKnownByTheAuthenticator() throws Exception {
     container.getComponentInstanceOfType(IdentityRegistry.class).unregister(USER);
     // the organization holds the user root, with no identity registered for it here
-    ((ExtendedNode) own).setPermissions(Map.of(SPACE_ENTRY, EDIT, "root", READ_ONLY));
+    ((ExtendedNode) own).setPermissions(Map.of(SPACE_ENTRY, EDIT, "root", EDIT));
     session.save();
     when(attachmentStorage.getAttachmentsByEntity(1L, ENTITY_TYPE)).thenReturn(List.of(attachment(own.getPath()),
                                                                                        attachment(restricted.getPath())));

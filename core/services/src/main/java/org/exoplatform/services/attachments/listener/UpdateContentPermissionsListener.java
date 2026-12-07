@@ -184,11 +184,13 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
               }
             }
             // No audience (a draft, or an article posted without publication): the all-users entry is left as it is.
-            // It is taken away only from a node whose permissions the user can change
+            // It is given to a node, or taken away from it, only where the user can change its permissions
             if (ALL_AUDIENCE.equals(audience)) {
-              grantRead(attachmentNode, ANY);
+              if (!isReadByAllUsers(attachmentNode) && canChangePermissions(userSession, attachmentNode)) {
+                grantRead(attachmentNode, ANY);
+              }
             } else if (StringUtils.isNotEmpty(audience)
-                       && ((ExtendedNode) attachmentNode).getACL().getPermissions(ANY).contains(PermissionType.READ)
+                       && isReadByAllUsers(attachmentNode)
                        && canChangePermissions(userSession, attachmentNode)) {
               addOwnAccessList(attachmentNode);
               ((ExtendedNode) attachmentNode).removePermission(ANY, PermissionType.READ);
@@ -237,10 +239,15 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
     }
   }
 
+  private boolean isReadByAllUsers(Node node) throws RepositoryException {
+    return ((ExtendedNode) node).getACL().getPermissions(ANY).contains(PermissionType.READ);
+  }
+
   /**
    * Whether the user can change the permissions of a node: the node read
    * through the user's own session answers, as it does before it changes its
-   * access list. Any failure reads as no.
+   * access list. Any failure reads as no, and the all-users read right of the
+   * node is then left as it is.
    *
    * @param userSession a session opened as the user
    * @param node the node of the system session
@@ -252,10 +259,10 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
                                                      .checkPermission(PermissionType.CHANGE_PERMISSION);
       return true;
     } catch (AccessControlException | AccessDeniedException e) {
-      LOG.debug("The all-users read right of a file of the content is kept: the user can't change its permissions", e);
+      LOG.debug("The all-users read right of a file of the content is left as it is: the user can't change its permissions", e);
       return false;
-    } catch (RepositoryException | RuntimeException e) { // NOSONAR a doubt keeps the right in place
-      LOG.warn("The all-users read right of a file of the content is kept: unexpected failure", e);
+    } catch (RepositoryException | RuntimeException e) { // NOSONAR a doubt leaves the right as it is
+      LOG.warn("The all-users read right of a file of the content is left as it is: unexpected failure", e);
       return false;
     }
   }

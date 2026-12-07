@@ -340,6 +340,59 @@ public class UpdateContentPermissionsListenerTest {
   }
 
   @Test
+  public void testAllUsersReadRightIsGivenWhenTheUserCanChangeThePermissions() throws Exception {
+    ExtendedNode node = nodeWithAccessList();
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    ExtendedNode userNode = (ExtendedNode) userSession.getNodeByIdentifier(node.getIdentifier());
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_PAGE_VERSIONS")).thenReturn(List.of(attachment("123")));
+
+    listener.onEvent(new Event<>("content.update.permissions",
+                                 null,
+                                 Map.of("user", "john", "entityId", "1", "entityType", "WIKI_PAGE_VERSIONS", "audience", "all")));
+
+    verify(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+    verify(node).setPermission("any", new String[] { PermissionType.READ });
+    verify(node).save();
+  }
+
+  @Test
+  public void testAllUsersReadRightIsNotGivenWhenTheUserCannotChangeThePermissions() throws Exception {
+    ExtendedNode node = nodeWithAccessList();
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    ExtendedNode userNode = (ExtendedNode) userSession.getNodeByIdentifier(node.getIdentifier());
+    doThrow(new AccessControlException("denied")).when(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_PAGE_VERSIONS")).thenReturn(List.of(attachment("123")));
+
+    listener.onEvent(new Event<>("content.update.permissions",
+                                 null,
+                                 Map.of("user", "john", "entityId", "1", "entityType", "WIKI_PAGE_VERSIONS", "audience", "all")));
+
+    verify(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+    verify(node, never()).setPermission(any(), any());
+    verify(node, never()).save();
+  }
+
+  @Test
+  public void testAllUsersReadRightIsNotGivenWhenTheRightToChangeThePermissionsCannotBeChecked() throws Exception {
+    ExtendedNode node = nodeWithAccessList();
+    when(node.getPath()).thenReturn("/Groups/spaces/test/Documents/first");
+    // the node is read once to see it, then fails when the right is checked
+    when(userSession.getNodeByIdentifier(node.getIdentifier())).thenReturn(mock(ExtendedNode.class))
+                                                               .thenThrow(new RepositoryException("session failure"));
+    when(systemSession.getNodeByUUID("123")).thenReturn(node);
+    when(attachmentStorage.getAttachmentsByEntity(1L, "WIKI_PAGE_VERSIONS")).thenReturn(List.of(attachment("123")));
+
+    listener.onEvent(new Event<>("content.update.permissions",
+                                 null,
+                                 Map.of("user", "john", "entityId", "1", "entityType", "WIKI_PAGE_VERSIONS", "audience", "all")));
+
+    verify(node, never()).setPermission(any(), any());
+    verify(node, never()).save();
+  }
+
+  @Test
   public void testNothingChangesWhenNoIdentityCanBeBuiltForTheUser() throws Exception {
     Authenticator authenticator = mock(Authenticator.class);
     when(authenticator.createIdentity("ghost")).thenThrow(new IllegalStateException("no identity"));
