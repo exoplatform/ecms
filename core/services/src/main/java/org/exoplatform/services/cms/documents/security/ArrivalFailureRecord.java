@@ -46,9 +46,9 @@ import java.util.Map;
  *          having decided no verdict on it
  * @param before for a version restore, the list the document held before it,
  *          null for a document that read its parent's
- * @param broughtBack for a version restore, the list the restore brought back,
- *          read before the put-back; null when its read failed, or for a
- *          version that brought back no list of its own
+ * @param broughtBack for a version restore, the list the document holds once
+ *          its put-back failed, read through a session of its own; null when
+ *          its read failed, or for a document left with no list of its own
  * @param keptAncestorId for a restore, the node's nearest ancestor in the
  *          restored subtree that carries its own list and that the restore
  *          kept, as the restore decided it; null for none
@@ -123,8 +123,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
    * @param workspace the document's workspace
    * @param drive the path of the document's drive
    * @param before the list the document held before the restore
-   * @param broughtBack the list the restore brought back, null when its read
-   *          failed
+   * @param broughtBack the list the document holds once its put-back failed,
+   *          null when its read failed
    * @return the record of a version restore whose put-back failed
    */
   public static ArrivalFailureRecord versionRestore(String nodeId,

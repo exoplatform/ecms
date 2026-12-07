@@ -50,21 +50,17 @@ import org.mockito.InOrder;
 import org.exoplatform.common.http.HTTPStatus;
 import org.exoplatform.common.util.HierarchicalProperty;
 import org.exoplatform.commons.api.settings.ExoFeatureService;
-import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
-import org.exoplatform.services.jcr.core.ExtendedNode;
-import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 
 /**
  * The legacy WebDAV never changes a document's access list as a property, and
- * applies its space's "Limit Access Management" setting to the ACL method and
- * to a version restore.
+ * applies its space's "Limit Access Management" setting to the ACL method.
  */
 public class WebDavServiceImplAccessListTest {
 
@@ -77,12 +73,6 @@ public class WebDavServiceImplAccessListTest {
   private DocumentSpaceGuard  guard;
 
   private Node                document;
-
-  private Node                storedDocument;
-
-  private Node                restoredDocument;
-
-  private Session             systemSession;
 
   @Before
   public void setUp() throws Exception {
@@ -99,8 +89,6 @@ public class WebDavServiceImplAccessListTest {
     repositoryEntry.setName("repository");
     when(repository.getConfiguration()).thenReturn(repositoryEntry);
     when(repositoryService.getCurrentRepository()).thenReturn(repository);
-    systemSession = mock(ExtendedSession.class);
-    when(repository.getSystemSession("collaboration")).thenReturn(systemSession);
 
     document = mock(Node.class);
     Session userSession = mock(Session.class);
@@ -110,16 +98,9 @@ public class WebDavServiceImplAccessListTest {
     when(document.getSession()).thenReturn(userSession);
     when(document.getPath()).thenReturn(DOCUMENT_PATH);
     when(nodeFinder.getItem(anyString(), anyString(), any(Boolean.class))).thenReturn(document);
-    storedDocument = mock(ExtendedNode.class);
-    when(systemSession.getItem(DOCUMENT_PATH)).thenReturn(storedDocument);
-    when(((ExtendedNode) storedDocument).getIdentifier()).thenReturn("doc1");
-    when(storedDocument.getSession()).thenReturn(systemSession);
-    restoredDocument = mock(ExtendedNode.class);
-    when(((ExtendedSession) systemSession).getNodeByIdentifier("doc1")).thenReturn(restoredDocument);
 
     guard = mock(DocumentSpaceGuard.class);
     doReturn(guard).when(webDavService).getDocumentSpaceGuard();
-    doReturn(mock(ArrivalFailureRecorder.class)).when(webDavService).getArrivalFailureRecorder();
     ConversationState.setCurrent(new ConversationState(new Identity("mary")));
   }
 

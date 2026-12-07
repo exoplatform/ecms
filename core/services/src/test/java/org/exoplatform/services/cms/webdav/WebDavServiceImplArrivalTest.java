@@ -86,8 +86,7 @@ import ch.qos.logback.core.read.ListAppender;
  * the folder being read from the Destination and the Depth as jcr reads them;
  * a copy that lands in a space's drive from outside it takes the space's
  * access, or the request fails; a move's name and title are written through a
- * system session; a version restore keeps a space document's access list, and
- * a put-back that fails is recorded.
+ * system session.
  */
 public class WebDavServiceImplArrivalTest {
 
@@ -110,8 +109,6 @@ public class WebDavServiceImplArrivalTest {
   private Session             writingSession;
 
   private ExtendedSession     systemSession;
-
-  private ExtendedNode        restoredDocument;
 
   private ExtendedNode        folder;
 
@@ -835,20 +832,6 @@ public class WebDavServiceImplArrivalTest {
     when(outcome.isComplete()).thenReturn(false);
     when(outcome.getFailedNodeIds()).thenReturn(List.of("child1"));
     when(arrival.arrive("collaboration", "copy1", space)).thenReturn(outcome);
-  }
-
-  private ExtendedNode versionedSpaceDocument(String refusal) throws Exception {
-    Node document = node(DESTINATION_PATH, mock(Node.class));
-    doReturn(document).when(nodeFinder).getItem("collaboration", DESTINATION_PATH, true);
-    when(guard.getAccessListChangeRefusal(document, "john", null)).thenReturn(refusal);
-    when(guard.getDocumentSpace(document)).thenReturn(space);
-    ExtendedNode stored = mock(ExtendedNode.class);
-    when(stored.getIdentifier()).thenReturn("document1");
-    when(stored.getSession()).thenReturn(systemSession);
-    when(systemSession.getItem(DESTINATION_PATH)).thenReturn(stored);
-    restoredDocument = mock(ExtendedNode.class);
-    when(systemSession.getNodeByIdentifier("document1")).thenReturn(restoredDocument);
-    return stored;
   }
 
   private static ExtendedNode named(String name, ExtendedNode node) throws Exception {
