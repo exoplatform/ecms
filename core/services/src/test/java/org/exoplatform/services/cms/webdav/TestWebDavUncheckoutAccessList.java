@@ -470,6 +470,105 @@ public class TestWebDavUncheckoutAccessList extends BaseWCMTestCase {
   }
 
   /**
+   * The lists below a folder are refused once the folder's own list is put
+   * back: the error names the nodes below whose list is not put back, not the
+   * folder, nor a node the cancel did not bring back; nothing is recorded.
+   * Mutants: the nodes below not named; the folder still named once its list
+   * is saved; a node the cancel removed still named.
+   */
+  public void testAPutBackRefusedBelowAFolderNamesTheNodesNotPutBack() throws Exception {
+    Node versionableFolder = addVersionedFolder("named-below");
+    Node child = addFileWithList(versionableFolder, "child.txt", Map.of(CANCELLER, PermissionType.ALL, MEMBER, READ));
+    String folderUuid = versionableFolder.getUUID();
+    String childId = ((ExtendedNode) child).getIdentifier();
+    versionableFolder.checkin();
+    versionableFolder.checkout();
+    ((ExtendedNode) child).setPermissions(Map.of(CANCELLER, PermissionType.ALL, EDITOR, READ));
+    Node added = addFileWithList(versionableFolder, "added-after.txt", Map.of(CANCELLER, PermissionType.ALL));
+    String addedId = ((ExtendedNode) added).getIdentifier();
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+
+    // the folder's own save is the first, the lists below it the second
+    String nodes = notPutBackNodesLogged(folderUuid,
+                                         () -> cancelFailing("named-below",
+                                                             2,
+                                                             0,
+                                                             guardReadingTheDrive("/Groups/spaces/team"),
+                                                             recorder));
+
+    assertTrue(nodes, nodes.contains(childId));
+    assertFalse(nodes, nodes.contains(folderUuid));
+    assertFalse(nodes, nodes.contains(addedId));
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * The removal of a list below a folder is refused after the lists below it
+   * are put back: the error names the node whose list is not removed, not the
+   * nodes whose list is saved. Mutants: a node put back still named; a node
+   * with no list to put back still named.
+   */
+  public void testAPutBackRefusedAtARemovalBelowAFolderNamesOnlyTheNodesNotPutBack() throws Exception {
+    Node versionableFolder = addVersionedFolder("named-at-removal");
+    Node kept = addFileWithList(versionableFolder, "kept.txt", Map.of(CANCELLER, PermissionType.ALL, MEMBER, READ));
+    Node removed = addFileWithList(versionableFolder, "removed.txt", Map.of(CANCELLER, PermissionType.ALL, MEMBER, READ));
+    String folderUuid = versionableFolder.getUUID();
+    String keptId = ((ExtendedNode) kept).getIdentifier();
+    String keptContentId = ((ExtendedNode) kept.getNode("jcr:content")).getIdentifier();
+    String removedId = ((ExtendedNode) removed).getIdentifier();
+    versionableFolder.checkin();
+    versionableFolder.checkout();
+    ((ExtendedNode) kept).setPermissions(Map.of(CANCELLER, PermissionType.ALL, EDITOR, READ));
+    removed.removeMixin("exo:privilegeable");
+    session.save();
+
+    // the folder's own save, the lists below it, then the first removal's save, refused
+    String nodes = notPutBackNodesLogged(folderUuid,
+                                         () -> cancelFailing("named-at-removal",
+                                                             3,
+                                                             0,
+                                                             guardReadingTheDrive("/Groups/spaces/team"),
+                                                             mock(ArrivalFailureRecorder.class)));
+
+    assertTrue(nodes, nodes.contains(removedId));
+    assertFalse(nodes, nodes.contains(keptId));
+    assertFalse(nodes, nodes.contains(keptContentId));
+  }
+
+  /**
+   * @return what the cancel's error says after "the nodes ": the nodes whose
+   *         list is not put back, and the rest of the message
+   */
+  private String notPutBackNodesLogged(String documentUuid, ThrowingRunnable cancel) throws Exception {
+    Logger logger = (Logger) LoggerFactory.getLogger(WebDavServiceImpl.class.getName());
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    Level level = logger.getLevel();
+    logger.setLevel(Level.ERROR);
+    try {
+      cancel.run();
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(level);
+    }
+    String message = appender.list.stream()
+                                  .filter(event -> event.getLevel() == Level.ERROR)
+                                  .map(ILoggingEvent::getFormattedMessage)
+                                  .filter(text -> text.contains("Checkout of document " + documentUuid))
+                                  .findFirst()
+                                  .orElseThrow(() -> new AssertionError("no error names the document: " + appender.list));
+    int index = message.indexOf("the nodes ");
+    assertTrue(message, index >= 0);
+    return message.substring(index);
+  }
+
+  /** A step that may throw */
+  private interface ThrowingRunnable {
+    void run() throws Exception;
+  }
+
+  /**
    * @return the uuid of a document whose version holds the canceller's entry
    *         alone and whose current list adds the member's
    */

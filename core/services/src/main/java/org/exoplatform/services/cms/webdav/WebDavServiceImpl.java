@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.GregorianCalendar;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -1350,13 +1351,18 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * of a checkout is a rare, short action, and the lists are always put back
    * as they were just before it, never as the version holds them. When a write
    * fails, the document is checked in again, and the lists below it that were
-   * not put back yet keep the ones the cancel restored; a document of a space
-   * drive that does not hold its own list again is recorded for the retry.
+   * not put back yet keep the ones the cancel restored, their nodes named in
+   * the log; a document of a space drive that does not hold its own list again
+   * is recorded for the retry.
    */
   private void keepAccess(DocumentAccess access) {
     Session systemSession = null;
     Node node = null;
     boolean checkedOutHere = false;
+    // The nodes whose list is not put back yet, named in the log when a write fails
+    Set<String> notPutBack = new LinkedHashSet<>();
+    notPutBack.add(access.uuid());
+    notPutBack.addAll(access.descendantsPermissions().keySet());
     try {
       systemSession = repositoryService.getCurrentRepository().getSystemSession(access.workspace());
       node = systemSession.getNodeByUUID(access.uuid());
@@ -1381,8 +1387,9 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
         node.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
       }
       systemSession.save();
+      notPutBack.remove(access.uuid());
       // After the document's own list: a node that reads its folder's list reads the one just put back
-      keepDescendantsAccess(systemSession, access);
+      keepDescendantsAccess(systemSession, access, notPutBack);
       if (mixinChange) {
         node.checkin();
       }
@@ -1390,7 +1397,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       if (checkedOutHere) {
         checkInAgain(systemSession, node, e);
       }
-      LOG.error("Checkout of document {} cancelled, but its access list could not be kept: check its access", access.uuid(), e);
+      LOG.error("Checkout of document {} cancelled, but its access list could not be kept: the access lists of the nodes {} were not put back and may keep the lists of the restored version",
+                access.uuid(),
+                notPutBack,
+                e);
       recordFailure(access);
       throw e instanceof RuntimeException re ? re : new IllegalStateException(e);
     } finally {
@@ -1488,13 +1498,24 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     return false;
   }
 
-  private void keepDescendantsAccess(Session systemSession, DocumentAccess access) throws RepositoryException {
+  /**
+   * Puts back the lists of the nodes below the document, taking each node out
+   * of notPutBack once its list is saved, or when the cancel did not bring it
+   * back.
+   */
+  private void keepDescendantsAccess(Session systemSession,
+                                     DocumentAccess access,
+                                     Set<String> notPutBack) throws RepositoryException {
     // The lists are put back first and saved once: a node that reads its
     // folder's list only sees a list changed in this session after a save
     for (Map.Entry<String, Map<String, String[]>> descendant : access.descendantsPermissions().entrySet()) {
       Node child = findNode(systemSession, descendant.getKey());
-      if (child == null || descendant.getValue() == null) {
-        continue; // the cancel did not bring this node back, or it has no list to put back
+      if (child == null) {
+        notPutBack.remove(descendant.getKey()); // the cancel did not bring this node back
+        continue;
+      }
+      if (descendant.getValue() == null) {
+        continue; // it has no list to put back: its list, if any, is removed below
       }
       if (!child.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
         child.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
@@ -1502,16 +1523,25 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       ((ExtendedNode) child).setPermissions(descendant.getValue());
     }
     systemSession.save();
+    access.descendantsPermissions().forEach((nodeId, permissions) -> {
+      if (permissions != null) {
+        notPutBack.remove(nodeId);
+      }
+    });
     // Then the lists that are gone are removed, parents first, each removal saved
     for (Map.Entry<String, Map<String, String[]>> descendant : access.descendantsPermissions().entrySet()) {
+      if (descendant.getValue() != null) {
+        continue;
+      }
       Node child = findNode(systemSession, descendant.getKey());
-      if (child != null && descendant.getValue() == null && child.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+      if (child != null && child.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
         // Removing the mixin keeps the list in effect: its folder's is set first
         ((ExtendedNode) child).setPermissions(toPermissions(child.getParent()));
         systemSession.save();
         child.removeMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
         systemSession.save();
       }
+      notPutBack.remove(descendant.getKey());
     }
   }
 
