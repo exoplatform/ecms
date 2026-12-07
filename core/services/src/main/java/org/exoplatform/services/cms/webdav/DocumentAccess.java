@@ -21,10 +21,20 @@ import java.util.Map;
 /**
  * The access list of a document: its own permissions by identity, or null
  * when it reads its folder's list, and the own lists of the nodes below it
- * by node id
+ * by node id; with the space drive it lies in, which a put-back failure
+ * names.
+ *
+ * @param drive the path of the space drive the document lies in by its stored
+ *          path, read before the cancel; null outside every space drive, or
+ *          when it cannot be read
+ * @param recordsFailure true when a failed put-back is recorded for the
+ *          retry: the document lies in a space drive, or its drive cannot be
+ *          read
  */
 record DocumentAccess(String workspace,
                       String uuid,
                       Map<String, String[]> ownPermissions,
-                      Map<String, Map<String, String[]>> descendantsPermissions) {
+                      Map<String, Map<String, String[]>> descendantsPermissions,
+                      String drive,
+                      boolean recordsFailure) {
 }
