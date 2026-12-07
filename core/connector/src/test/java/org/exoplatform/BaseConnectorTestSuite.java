@@ -27,10 +27,10 @@ import org.exoplatform.commons.testing.ConfigTestCase;
 import org.exoplatform.wcm.connector.FileUploadHandlerTest;
 import org.exoplatform.wcm.connector.RequestContentTypeTest;
 import org.exoplatform.wcm.connector.collaboration.DocumentEditorsRESTServiceTest;
+import org.exoplatform.wcm.connector.collaboration.RenameConnectorTest;
 import org.exoplatform.wcm.connector.collaboration.TestOpenInOfficeConnector;
 import org.exoplatform.wcm.connector.collaboration.cometd.CometdDocumentsServiceTest;
 import org.exoplatform.wcm.connector.viewer.PDFViewerRESTServiceTest;
-import org.exoplatform.wcm.connector.collaboration.RenameConnectorTest;
 
 /**
  * Created by The eXo Platform SAS
