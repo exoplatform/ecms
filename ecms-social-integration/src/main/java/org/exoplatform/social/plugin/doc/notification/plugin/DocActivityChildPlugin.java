@@ -32,6 +32,19 @@ import org.exoplatform.social.core.manager.ActivityManager;
 public class DocActivityChildPlugin extends AbstractNotificationChildPlugin {
   public final static ArgumentLiteral<String> ACTIVITY_ID = new ArgumentLiteral<String>(String.class, "activityId");
   public static final String ID = "DOC_ACTIVITY";
+
+  /**
+   * The key of the {@link TemplateContext} entry naming the user a rendered
+   * notification is addressed to. The content links of the rich text a template
+   * renders show the title of their target only for that user, and a restricted
+   * label when the context names none. It holds the value of
+   * {@code MailTemplateContentTransformerService.RECIPIENT_KEY}
+   * (social-component-notification), which the transformer reads; it is a
+   * literal so that this module compiles against a social release that does
+   * not declare that constant.
+   */
+  private static final String RECIPIENT_KEY = "RECIPIENT";
+
   private ExoSocialActivity activity = null;
 
   public DocActivityChildPlugin(InitParams initParams) {
@@ -47,6 +60,7 @@ public class DocActivityChildPlugin extends AbstractNotificationChildPlugin {
 
       String language = getLanguage(notification);
       TemplateContext templateContext = new TemplateContext(ID, language);
+      templateContext.put(RECIPIENT_KEY, notification.getTo());
 
       String activityId = notification.getValueOwnerParameter(ACTIVITY_ID.getKey());
       activity = activityM.getActivity(activityId);
