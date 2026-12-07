@@ -16,15 +16,21 @@
  */
 package org.exoplatform.services.cms.webdav;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Calendar;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -34,6 +40,7 @@ import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.ws.rs.core.Response;
 
+import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 
 import ch.qos.logback.classic.Level;
@@ -45,6 +52,10 @@ import org.exoplatform.commons.api.settings.ExoFeatureService;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.ecms.test.DumpThreadLocalSessionProviderService;
 import org.exoplatform.services.cms.documents.AutoVersionService;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureCase;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
+import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
@@ -364,6 +375,198 @@ public class TestWebDavUncheckoutAccessList extends BaseWCMTestCase {
                             .anyMatch(event -> event.getLevel() == Level.ERROR
                                 && event.getFormattedMessage().contains(uuid)
                                 && event.getFormattedMessage().contains("access list could not be kept")));
+  }
+
+  /**
+   * A put-back refused on a document of a space drive is recorded for the
+   * retry with the drive read before the cancel, the list put back, and the
+   * list the document holds, read through a session of its own: the version's,
+   * not the refused save's pending one. Mutants: the call to the recording
+   * removed, the two lists swapped, the drive not passed.
+   */
+  public void testAPutBackRefusedInASpaceDriveIsRecordedWithTheListTheDocumentHolds() throws Exception {
+    String uuid = addDocumentWhoseVersionHoldsAnotherList("recorded.txt");
+    DocumentSpaceGuard guard = guardReadingTheDrive("/Groups/spaces/team");
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+
+    cancelFailing("recorded.txt", 1, 0, guard, recorder);
+
+    ArrivalFailureRecord record = recorded(recorder);
+    assertEquals(ArrivalFailureCase.VERSION_RESTORE, record.failureCase());
+    assertEquals(uuid, record.nodeId());
+    assertEquals(COLLABORATION_WS, record.workspace());
+    assertEquals("/Groups/spaces/team", record.drive());
+    assertEquals(Map.of(CANCELLER, Set.of(EDIT), MEMBER, Set.of(READ)), asSets(record.before()));
+    assertEquals(Map.of(CANCELLER, Set.of(EDIT)), asSets(record.broughtBack()));
+  }
+
+  /**
+   * The document's own list is put back and a list below it is refused: the
+   * document holds the list to put back, nothing is recorded. Mutant: recorded
+   * whatever the list the document holds.
+   */
+  public void testAPutBackRefusedOnlyBelowTheDocumentIsNotRecorded() throws Exception {
+    Node document = addVersionedFile("refused-below.txt");
+    document.checkin();
+    document.checkout();
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermissions(Map.of(CANCELLER, EDIT, MEMBER, READ));
+    session.save();
+    String uuid = document.getUUID();
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+
+    // the document needs the private-access mixin again: its own save is the first, the lists below it the second
+    cancelFailing("refused-below.txt", 2, 0, guardReadingTheDrive("/Groups/spaces/team"), recorder);
+
+    assertTrue(reload(uuid).isNodeType("exo:privilegeable"));
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * A document outside every space drive is not recorded: the retry handles
+   * space drives only. Mutant: recorded whatever its drive.
+   */
+  public void testAPutBackRefusedOutsideEverySpaceDriveIsNotRecorded() throws Exception {
+    addDocumentWhoseVersionHoldsAnotherList("outside.txt");
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+
+    cancelFailing("outside.txt", 1, 0, guardReadingTheDrive(null), recorder);
+
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * A document whose drive cannot be read is recorded, with no drive, which
+   * the retry clears. Mutant: not recorded when the drive cannot be read.
+   */
+  public void testAPutBackRefusedOnADocumentWhoseDriveCannotBeReadIsRecordedWithNoDrive() throws Exception {
+    addDocumentWhoseVersionHoldsAnotherList("unreadable-drive.txt");
+    DocumentSpaceGuard guard = guardReadingTheDrive(null);
+    doThrow(new RepositoryException("unreadable")).when(guard).getStoredDriveRoot(any());
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+
+    cancelFailing("unreadable-drive.txt", 1, 0, guard, recorder);
+
+    ArrivalFailureRecord record = recorded(recorder);
+    assertNull(record.drive());
+    assertEquals(Map.of(CANCELLER, Set.of(EDIT)), asSets(record.broughtBack()));
+  }
+
+  /**
+   * The list the document holds cannot be read after the refusal: the failure
+   * is recorded with none. Mutant: not recorded when that read fails.
+   */
+  public void testAPutBackRefusedOnADocumentThatCannotBeReadAgainIsRecordedWithNoListHeld() throws Exception {
+    addDocumentWhoseVersionHoldsAnotherList("unreadable-after.txt");
+    ArrivalFailureRecorder recorder = mock(ArrivalFailureRecorder.class);
+
+    // the third system session, the one reading the list held, cannot be opened
+    cancelFailing("unreadable-after.txt", 1, 3, guardReadingTheDrive("/Groups/spaces/team"), recorder);
+
+    ArrivalFailureRecord record = recorded(recorder);
+    assertEquals("/Groups/spaces/team", record.drive());
+    assertEquals(Map.of(CANCELLER, Set.of(EDIT), MEMBER, Set.of(READ)), asSets(record.before()));
+    assertNull(record.broughtBack());
+  }
+
+  /**
+   * @return the uuid of a document whose version holds the canceller's entry
+   *         alone and whose current list adds the member's
+   */
+  private String addDocumentWhoseVersionHoldsAnotherList(String name) throws Exception {
+    Node document = addVersionedFile(name);
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermissions(Map.of(CANCELLER, EDIT));
+    session.save();
+    document.checkin();
+    document.checkout();
+    ((ExtendedNode) document).setPermissions(Map.of(CANCELLER, EDIT, MEMBER, READ));
+    session.save();
+    return document.getUUID();
+  }
+
+  /**
+   * @return a guard reading access lists from the repository and the drive
+   *         given for every node
+   */
+  private DocumentSpaceGuard guardReadingTheDrive(String drive) throws Exception {
+    DocumentSpaceGuard guard = spy(DocumentSpaceGuard.getInstance());
+    doReturn(drive).when(guard).getStoredDriveRoot(any());
+    return guard;
+  }
+
+  /**
+   * Cancels the checkout through a repository whose system sessions, after
+   * the first one, which reads the lists, refuse their refusedSave-th save;
+   * the refusedSession-th system session asked for cannot be opened, none for
+   * 0. The failure reaches the caller.
+   */
+  private void cancelFailing(String fileName,
+                             int refusedSave,
+                             int refusedSession,
+                             DocumentSpaceGuard guard,
+                             ArrivalFailureRecorder recorder) throws Exception {
+    ManageableRepository failingRepository = spy(currentRepository);
+    AtomicInteger systemSessions = new AtomicInteger();
+    AtomicInteger depth = new AtomicInteger();
+    doAnswer(invocation -> {
+      if (depth.get() == 0 && systemSessions.get() + 1 == refusedSession) {
+        systemSessions.incrementAndGet();
+        throw new RepositoryException("no session");
+      }
+      SessionImpl systemSession;
+      depth.incrementAndGet();
+      try {
+        systemSession = (SessionImpl) invocation.callRealMethod();
+      } finally {
+        depth.decrementAndGet();
+      }
+      // the repository's own calls to its overload are not requests for a session
+      if (depth.get() > 0 || systemSessions.incrementAndGet() == 1) {
+        return systemSession;
+      }
+      SessionImpl failingSession = spy(systemSession);
+      AtomicInteger saves = new AtomicInteger();
+      doAnswer(save -> {
+        if (saves.incrementAndGet() == refusedSave) {
+          throw new RepositoryException("refused");
+        }
+        return save.callRealMethod();
+      }).when(failingSession).save();
+      return failingSession;
+    }).when(failingRepository).getSystemSession(anyString());
+    org.exoplatform.services.jcr.RepositoryService failingService = spy(repositoryService);
+    doAnswer(invocation -> failingRepository).when(failingService).getCurrentRepository();
+    WebDavServiceImpl failingWebDav = spy(newService(failingService));
+    doReturn(guard).when(failingWebDav).getDocumentSpaceGuard();
+    doReturn(recorder).when(failingWebDav).getArrivalFailureRecorder();
+
+    applyUserSession(CANCELLER, "gtn", COLLABORATION_WS);
+    try {
+      failingWebDav.uncheckout(REPO_NAME, "collaboration/Users/uncheckoutFolder/" + fileName, null, null);
+      fail("The failure must reach the caller");
+    } catch (IllegalStateException e) {
+      assertEquals("refused", e.getCause().getMessage());
+    } finally {
+      applySystemSession();
+    }
+  }
+
+  private ArrivalFailureRecord recorded(ArrivalFailureRecorder recorder) {
+    ArgumentCaptor<ArrivalFailureRecord> record = ArgumentCaptor.forClass(ArrivalFailureRecord.class);
+    verify(recorder).record(record.capture());
+    return record.getValue();
+  }
+
+  /**
+   * @return the list with each identity's permissions as a set: the
+   *         repository keeps no order between them
+   */
+  private static Map<String, Set<String>> asSets(Map<String, List<String>> accessList) {
+    return accessList == null ? null
+                              : accessList.entrySet()
+                                          .stream()
+                                          .collect(Collectors.toMap(Map.Entry::getKey, entry -> Set.copyOf(entry.getValue())));
   }
 
   public void testAShareRevokedOnAFileOfAFolderStaysRevokedWhenItsCheckoutIsCancelled() throws Exception {

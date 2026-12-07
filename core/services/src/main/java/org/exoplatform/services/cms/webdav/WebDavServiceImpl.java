@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 
@@ -1272,10 +1273,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       }
       Map<String, Map<String, String[]>> descendants = new LinkedHashMap<>();
       collectDescendantPermissions(node, descendants);
-      return new DocumentAccess(workspace,
-                                node.getUUID(),
-                                node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE) ? toPermissions(node) : null,
-                                descendants);
+      return newDocumentAccess(workspace,
+                               node,
+                               node.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE) ? toPermissions(node) : null,
+                               descendants);
     } catch (PathNotFoundException e) {
       return null; // the cancel answers it
     } catch (RepositoryException e) {
@@ -1284,6 +1285,26 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       if (systemSession != null) {
         systemSession.logout();
       }
+    }
+  }
+
+  /**
+   * Builds the document's access with the space drive it lies in by its stored
+   * path, read before the cancel, which a put-back failure names: such a
+   * failure is recorded for the retry when the document lies in a space drive,
+   * or when that drive cannot be read, with no drive then.
+   */
+  private DocumentAccess newDocumentAccess(String workspace,
+                                           Node node,
+                                           Map<String, String[]> ownPermissions,
+                                           Map<String, Map<String, String[]>> descendants) throws RepositoryException {
+    String uuid = node.getUUID();
+    try {
+      String drive = getDocumentSpaceGuard().getStoredDriveRoot(node);
+      return new DocumentAccess(workspace, uuid, ownPermissions, descendants, drive, drive != null);
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.debug("The drive of document {} could not be read", uuid, e);
+      return new DocumentAccess(workspace, uuid, ownPermissions, descendants, null, true);
     }
   }
 
@@ -1329,7 +1350,8 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * of a checkout is a rare, short action, and the lists are always put back
    * as they were just before it, never as the version holds them. When a write
    * fails, the document is checked in again, and the lists below it that were
-   * not put back yet keep the ones the cancel restored.
+   * not put back yet keep the ones the cancel restored; a document of a space
+   * drive that does not hold its own list again is recorded for the retry.
    */
   private void keepAccess(DocumentAccess access) {
     Session systemSession = null;
@@ -1369,12 +1391,72 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
         checkInAgain(systemSession, node, e);
       }
       LOG.error("Checkout of document {} cancelled, but its access list could not be kept: check its access", access.uuid(), e);
+      recordFailure(access);
       throw e instanceof RuntimeException re ? re : new IllegalStateException(e);
     } finally {
       if (systemSession != null) {
         systemSession.logout();
       }
     }
+  }
+
+  /**
+   * Records a put-back that failed on a document the retry handles, with the
+   * list the document holds now, read through a session of its own, which the
+   * failed session's pending changes do not reach. Nothing is recorded when
+   * the document holds its own list again: only lists below it failed, which
+   * a record, holding one node's list, cannot carry.
+   */
+  private void recordFailure(DocumentAccess access) {
+    if (!access.recordsFailure()) {
+      return;
+    }
+    Map<String, List<String>> before = toAccessList(access.ownPermissions());
+    Map<String, List<String>> held;
+    try {
+      held = readAccessList(access.workspace(), access.uuid());
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.debug("Access list of document {} not readable after its put-back failed", access.uuid(), e);
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.versionRestore(access.uuid(),
+                                                                             access.workspace(),
+                                                                             access.drive(),
+                                                                             before,
+                                                                             null));
+      return;
+    }
+    if (!Objects.equals(held, before)) {
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.versionRestore(access.uuid(),
+                                                                             access.workspace(),
+                                                                             access.drive(),
+                                                                             before,
+                                                                             held));
+    }
+  }
+
+  /**
+   * @return a document's access list, read through a system session of its
+   *         own, as {@link DocumentSpaceGuard#getAccessList} reads it
+   */
+  private Map<String, List<String>> readAccessList(String workspace, String uuid) throws RepositoryException {
+    Session systemSession = repositoryService.getCurrentRepository().getSystemSession(workspace);
+    try {
+      return getDocumentSpaceGuard().getAccessList(systemSession.getNodeByUUID(uuid));
+    } finally {
+      systemSession.logout();
+    }
+  }
+
+  /**
+   * @return own permissions by identity in the form of
+   *         {@link DocumentSpaceGuard#getAccessList}, null for none
+   */
+  private static Map<String, List<String>> toAccessList(Map<String, String[]> permissions) {
+    if (permissions == null) {
+      return null; // NOSONAR null means no list of its own, as the guard reads it
+    }
+    Map<String, List<String>> accessList = new LinkedHashMap<>();
+    permissions.forEach((identity, types) -> accessList.put(identity, List.of(types)));
+    return accessList;
   }
 
   /**
@@ -1466,77 +1548,6 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       LOG.warn("Access list change refused on {}: the document could not be read", repoPath, e);
       return Response.status(HTTPStatus.FORBIDDEN).build();
     }
-  }
-
-  /**
-   * Restores the checked-out version, keeping the document's current access
-   * list for every document of a space: a version keeps the list the document
-   * held when it was taken, which may name its creator or lack the entries its
-   * space gave it since. Outside a space, the version's list comes back but
-   * when the guard refuses the current user, which cannot happen there today.
-   * A list that cannot be put back fails the request and is recorded for the
-   * retry.
-   */
-  private Response uncheckoutKeepingAccessList(String repoName, String repoPath, String lockTokenHeader, String ifHeader) {
-    SessionProvider systemSessionProvider = SessionProvider.createSystemProvider();
-    try {
-      Node storedNode;
-      String nodeId;
-      String drive;
-      boolean refused;
-      Map<String, List<String>> accessList;
-      try {
-        Node node = (Node) nodeFinder.getItem(workspaceName(repoPath), path(repoPath), true);
-        refused = getDocumentSpaceGuard().getAccessListChangeRefusal(node, getCurrentUser(), null) != null;
-        Space space = getDocumentSpaceGuard().getDocumentSpace(node);
-        if (!refused && space == null) {
-          return restoreCheckedOutVersion(repoName, repoPath, lockTokenHeader, ifHeader);
-        }
-        drive = space == null ? null : getDocumentSpaceGuard().getDriveRoot(space);
-        Session systemSession = systemSessionProvider.getSession(workspaceName(repoPath), repositoryService.getCurrentRepository());
-        storedNode = (Node) systemSession.getItem(path(repoPath));
-        nodeId = ((ExtendedNode) storedNode).getIdentifier();
-        accessList = getDocumentSpaceGuard().getAccessList(storedNode);
-      } catch (PathNotFoundException e) {
-        return restoreCheckedOutVersion(repoName, repoPath, lockTokenHeader, ifHeader);
-      } catch (Exception e) {
-        LOG.warn("Version restore refused on {}: the document, its space or its access list could not be read", repoPath, e);
-        return Response.status(HTTPStatus.FORBIDDEN).build();
-      }
-      Response response = restoreCheckedOutVersion(repoName, repoPath, lockTokenHeader, ifHeader);
-      // read again by id after the restore, which reloads the node: read only before it, the node keeps the list it was
-      // read with, the restore having run in another session; and read before the put-back: a failed save leaves its
-      // pending changes readable in the session
-      Map<String, List<String>> broughtBack = null;
-      try {
-        Node restoredNode = ((ExtendedSession) storedNode.getSession()).getNodeByIdentifier(nodeId);
-        broughtBack = readAccessList(restoredNode);
-        getDocumentSpaceGuard().restoreAccessList(restoredNode, accessList);
-      } catch (Exception e) {
-        // the version is restored with its own access list, which the retry replaces
-        if (refused) {
-          LOG.error("Version of {} restored, but its access list could not be put back", repoPath, e);
-        } else {
-          LOG.error("Version of document {} restored, but its access list could not be put back", nodeId, e);
-        }
-        getArrivalFailureRecorder().record(ArrivalFailureRecord.versionRestore(nodeId,
-                                                                               workspaceName(repoPath),
-                                                                               drive,
-                                                                               accessList,
-                                                                               broughtBack));
-        return Response.serverError().build();
-      }
-      return response;
-    } finally {
-      systemSessionProvider.close();
-    }
-  }
-
-  /**
-   * Restores the checked-out version of a document
-   */
-  protected Response restoreCheckedOutVersion(String repoName, String repoPath, String lockTokenHeader, String ifHeader) {
-    return super.uncheckout(repoName, repoPath, lockTokenHeader, ifHeader);
   }
 
   private boolean changesAccessList(HierarchicalProperty property) {
@@ -1793,15 +1804,6 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, destination.workspace(), drive, folderId, null));
     } finally {
       systemProvider.close();
-    }
-  }
-
-  private Map<String, List<String>> readAccessList(Node node) {
-    try {
-      return getDocumentSpaceGuard().getAccessList(node);
-    } catch (Exception e) {
-      LOG.debug("Access list of {} not readable after the restore", node, e);
-      return null;
     }
   }
 
