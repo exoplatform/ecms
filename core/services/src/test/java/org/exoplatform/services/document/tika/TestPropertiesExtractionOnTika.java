@@ -225,10 +225,20 @@ public class TestPropertiesExtractionOnTika extends BaseStandaloneTest
       is = new FileInputStream(file);
       try
       {
-         Properties props =
-            service.getDocumentReader("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-               .getProperties(is);
-         assertFalse("The document's properties are read", props.isEmpty());
+         // Tika reads the core properties part with POI, which refuses a part that declares entities: this
+         // document yields no property at all, and none expanded. The same reader reads the properties of the
+         // document without the payload, so that an empty answer is that refusal and not a reader that reads nothing.
+         InputStream withoutPayload = TestPropertiesExtracting.class.getResourceAsStream("/test.docx");
+         try
+         {
+            assertFalse("The reader reads the properties of the document without the payload",
+                        readerOfWordDocuments().getProperties(withoutPayload).isEmpty());
+         }
+         finally
+         {
+            withoutPayload.close();
+         }
+         Properties props = readerOfWordDocuments().getProperties(is);
          for (Object value : props.values())
          {
             assertTrue("The entities must not be expanded", String.valueOf(value).length() < 1000);
@@ -238,6 +248,11 @@ public class TestPropertiesExtractionOnTika extends BaseStandaloneTest
       {
          is.close();
       }
+   }
+
+   private DocumentReader readerOfWordDocuments() throws Exception
+   {
+      return service.getDocumentReader("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
    }
 
    public void testXPPTDocumentReaderService() throws Exception
