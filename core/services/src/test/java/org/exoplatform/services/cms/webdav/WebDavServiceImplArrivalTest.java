@@ -86,8 +86,7 @@ import ch.qos.logback.core.read.ListAppender;
  * the folder being read from the Destination and the Depth as jcr reads them;
  * a copy that lands in a space's drive from outside it takes the space's
  * access, or the request fails; a move's name and title are written through a
- * system session; a version restore keeps a space document's access list, and
- * a put-back that fails is recorded.
+ * system session.
  */
 public class WebDavServiceImplArrivalTest {
 

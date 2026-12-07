@@ -710,8 +710,9 @@ public class TestWebDavUncheckoutAccessList extends BaseWCMTestCase {
   }
 
   /**
-   * @return the list with each identity's permissions as a set: the
-   *         repository keeps no order between them
+   * @return the list with each identity's permissions as a set, compared as
+   *         the retry compares lists, identity by identity whatever the order
+   *         (documents ArrivalRecordFold#isSameList)
    */
   private static Map<String, Set<String>> asSets(Map<String, List<String>> accessList) {
     return accessList == null ? null
