@@ -36,9 +36,12 @@ import javax.jcr.query.Query;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
+import org.exoplatform.services.jcr.access.AccessManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.jcr.datamodel.QPath;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
@@ -58,12 +61,16 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * node's owner is removed, but for the permissions its parent folder grants
  * that same user by an entry of its own list, the parent's owner being someone
  * else; then each of those nodes takes the entries of the folder the arrival
- * lands in, merged identity by identity. The removal reads only a node's own
+ * lands in, merged identity by identity, when the user who copied or moved it
+ * could read it where it came from: a node that user could not read keeps its
+ * own list, without its owner's entries, and takes nothing, its list becoming
+ * the administrators' entry alone, every right, when nothing else is left. The removal reads only a node's own
  * list and its parent's, so its outcome does not depend on the order in which
  * the nodes are reached; the folder lies outside the arriving subtree. The
  * same rules apply node by node through {@link #handleNode}, which a restore
  * from the trash or the quarantine, the retry of a failure and the upgrade
- * step call.
+ * step call; an arrival step that names no origin, a restore's, merges the
+ * folder's entries whoever brought the node.
  */
 public class DocumentArrival {
 
@@ -82,6 +89,8 @@ public class DocumentArrival {
   public static final String           ADMINISTRATORS    = "*:/platform/administrators";
 
   private static final String          EXO_PRIVILEGEABLE = "exo:privilegeable";
+
+  private static final String          EXO_OWNEABLE      = "exo:owneable";
 
   private static final String          MANAGER           = "manager";
 
@@ -144,7 +153,14 @@ public class DocumentArrival {
    * Runs the arrival on a node already committed at its destination, through
    * system sessions. The nodes it handles are selected once; each is read
    * again at its turn and handled only while it still lies under the arriving
-   * node and carries its own list. Each removal commits on its own and is
+   * node and carries its own list. Each node takes the folder's entries only
+   * when the origin's user could read it at its own source path, the origin's
+   * path followed by the node's path below the arriving node: its list as it
+   * stands, which a copy and a move keep, read through that workspace's access
+   * manager, the user's ownership counting only for an exo:owneable node,
+   * whose owner a copy keeps; a node they could not read loses its owner's
+   * entries and takes nothing, its list becoming the administrators' entry
+   * alone, every right, when nothing else is left, and is logged. Each removal commits on its own and is
    * logged. A node whose read or write fails keeps its list, logged at ERROR
    * and recorded for the retry, and the walk goes on; a document kept checked
    * in is checked out before its write, and that checkout commits on its own.
@@ -159,9 +175,33 @@ public class DocumentArrival {
    * @param workspace the node's workspace
    * @param nodeId the arriving node's id
    * @param space the space it arrives in
+   * @param origin who copied or moved the node, and the path it came from;
+   *          a user no one knows reads nothing
    * @return what the arrival did
    */
+  public ArrivalOutcome arrive(String workspace, String nodeId, Space space, ArrivalOrigin origin) {
+    return run(workspace, nodeId, space, Objects.requireNonNull(origin, "origin"));
+  }
+
+  /**
+   * Runs the arrival as {@link #arrive(String, String, Space, ArrivalOrigin)}
+   * does, every node taking the folder's entries whoever brought it.
+   *
+   * @param workspace the node's workspace
+   * @param nodeId the arriving node's id
+   * @param space the space it arrives in
+   * @return what the arrival did
+   * @deprecated the arrival reads who brought the node: use
+   *             {@link #arrive(String, String, Space, ArrivalOrigin)}; since
+   *             7.3.0, kept until documents and processes pass an origin, for
+   *             removal in this eXip
+   */
+  @Deprecated(since = "7.3.0", forRemoval = true)
   public ArrivalOutcome arrive(String workspace, String nodeId, Space space) {
+    return run(workspace, nodeId, space, null);
+  }
+
+  private ArrivalOutcome run(String workspace, String nodeId, Space space, ArrivalOrigin origin) {
     ArrivalOutcome outcome = new ArrivalOutcome();
     String drive = guard.getDriveRoot(space);
     String arrivingPath;
@@ -184,14 +224,14 @@ public class DocumentArrival {
       return outcome;
     } catch (Exception e) {
       LOG.error("Arrival of node {} in space {} failed before any node was handled", nodeId, space.getSpaceId(), e);
-      recorder.record(ArrivalFailureRecord.arrival(nodeId, workspace, drive, folderId, null));
+      recorder.record(ArrivalFailureRecord.arrival(nodeId, workspace, drive, folderId, null, recorded(origin, origin)));
       outcome.addFailure(nodeId);
       return outcome;
     } finally {
       systemProvider.close();
     }
     for (String id : selection) {
-      handle(workspace, id, arrivingPath, folderId, folderEntries, space, drive, outcome);
+      handle(workspace, id, arrivingPath, folderId, folderEntries, space, drive, origin, outcome);
     }
     return outcome;
   }
@@ -211,7 +251,11 @@ public class DocumentArrival {
    * included, and the caller may then apply a removal step alone. The folder exception
    * reads the folder the node is stored in, the folder its restore path lies
    * in, the one it was taken from, for a node directly under the trash home or
-   * the quarantine root. The
+   * the quarantine root. An
+   * arrival step naming an origin merges its folder's entries only when the
+   * origin's user could read the node at the path the step names, as
+   * {@link #arrive(String, String, Space, ArrivalOrigin)} reads it, the node
+   * otherwise losing its owner's entries alone. The
    * rules apply in order, from the starting list or the node's current list;
    * a list they leave empty becomes {@link #ADMINISTRATORS} alone, every
    * right, since the repository refuses to save an empty list. The node is
@@ -275,7 +319,13 @@ public class DocumentArrival {
                     space.getSpaceId());
           return NodeArrivalOutcome.of(NodeArrivalStatus.FOLDER_OUTSIDE, current);
         }
-        list = applySteps(owner, request.startingList() == null ? current : request.startingList(), parent, folderEntries, request);
+        list = applySteps(session,
+                          node,
+                          owner,
+                          request.startingList() == null ? current : request.startingList(),
+                          parent,
+                          folderEntries,
+                          request);
       } catch (Exception e) {
         LOG.error("Node {} of space {} could not be read, it is left as it is", nodeId, space.getSpaceId(), e);
         return NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, current);
@@ -403,21 +453,27 @@ public class DocumentArrival {
                       Map<String, List<String>> folderEntries,
                       Space space,
                       String drive,
+                      ArrivalOrigin origin,
                       ArrivalOutcome outcome) {
     SessionProvider systemProvider = SessionProvider.createSystemProvider();
     Map<String, List<String>> current = null;
+    ArrivalOrigin nodeOrigin = null;
     try {
       ExtendedSession session = (ExtendedSession) systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
       ExtendedNode node;
       String owner;
       Map<String, List<String>> parentList;
       String parentOwner;
+      boolean merges;
       try {
         node = (ExtendedNode) session.getNodeByIdentifier(id);
-        if (!isAtOrBelow(node.getPath(), arrivingPath)) {
+        String path = node.getPath();
+        if (!isAtOrBelow(path, arrivingPath)) {
           LOG.debug("Node {} left the arriving node's path before its turn and is skipped", id);
           return;
         }
+        nodeOrigin = origin == null || origin.path() == null ? origin
+                                                              : origin.at(origin.path() + path.substring(arrivingPath.length()));
         current = guard.getAccessList(node);
         if (current == null) {
           LOG.debug("Node {} no longer carries an access list of its own and is skipped", id);
@@ -427,16 +483,18 @@ public class DocumentArrival {
         ExtendedNode parent = (ExtendedNode) node.getParent();
         parentList = guard.getAccessList(parent);
         parentOwner = parent.getACL().getOwner();
+        merges = mergesFolderEntries(session, node, nodeOrigin, space);
       } catch (ItemNotFoundException e) {
         LOG.debug("Node {} is gone before its turn and is skipped", id);
         return;
       } catch (Exception e) {
         LOG.error("Arrival of node {} in space {}: the node could not be read, it is left as it is", id, space.getSpaceId(), e);
-        recorder.record(ArrivalFailureRecord.arrival(id, workspace, drive, folderId, null));
+        recorder.record(ArrivalFailureRecord.arrival(id, workspace, drive, folderId, null, recorded(origin, nodeOrigin)));
         outcome.addFailure(id);
         return;
       }
-      Map<String, List<String>> list = arrivingList(current, owner, parentList, parentOwner, folderEntries);
+      Map<String, List<String>> list = merges ? arrivingList(current, owner, parentList, parentOwner, folderEntries)
+                                              : orAdministrators(withoutOwner(current, owner, parentList, parentOwner));
       if (list.equals(current)) {
         return;
       }
@@ -450,7 +508,7 @@ public class DocumentArrival {
                 id,
                 space.getSpaceId(),
                 e);
-      recorder.record(ArrivalFailureRecord.arrival(id, workspace, drive, folderId, current));
+      recorder.record(ArrivalFailureRecord.arrival(id, workspace, drive, folderId, current, recorded(origin, nodeOrigin)));
       outcome.addFailure(id);
     } finally {
       systemProvider.close();
@@ -554,7 +612,9 @@ public class DocumentArrival {
     }
   }
 
-  private Map<String, List<String>> applySteps(String owner,
+  private Map<String, List<String>> applySteps(ExtendedSession session,
+                                               ExtendedNode node,
+                                               String owner,
                                                Map<String, List<String>> start,
                                                ExtendedNode parent,
                                                List<Map<String, List<String>>> folderEntries,
@@ -564,16 +624,110 @@ public class DocumentArrival {
     Map<String, List<String>> list = copy(start);
     for (int i = 0; i < request.steps().size(); i++) {
       NodeArrivalStep step = request.steps().get(i);
+      Map<String, List<String>> withoutOwner = withoutOwner(list, owner, parentList, parentOwner);
       list = switch (step.rule()) {
-      case ARRIVAL -> merged(withoutOwner(list, owner, parentList, parentOwner), folderEntries.get(i));
-      case REMOVAL -> withoutOwner(list, owner, parentList, parentOwner);
-      case MEMBER_KEEP -> list.containsKey(owner) && keepsMember(request.space(), owner, list) ? list
-                                                                                               : withoutOwner(list,
-                                                                                                              owner,
-                                                                                                              parentList,
-                                                                                                              parentOwner);
+      case ARRIVAL -> mergesFolderEntries(session, node, step.origin(), request.space()) ? merged(withoutOwner, folderEntries.get(i))
+                                                                                        : withoutOwner;
+      case REMOVAL -> withoutOwner;
+      case MEMBER_KEEP -> list.containsKey(owner) && keepsMember(request.space(), owner, list) ? list : withoutOwner;
       };
     }
+    return orAdministrators(list);
+  }
+
+  /**
+   * Tells whether an arrival merges the folder's entries into a node: always
+   * without an origin, else when its user could read the node at the path it
+   * came from. A node they could not read is logged.
+   */
+  private boolean mergesFolderEntries(ExtendedSession session,
+                                      ExtendedNode node,
+                                      ArrivalOrigin origin,
+                                      Space space) throws RepositoryException {
+    if (origin == null || readsAtSource(session, node, origin)) {
+      return true;
+    }
+    LOG.info("Node {} arrives in space {} without its folder's entries: {} could not read it at {}",
+             node.getIdentifier(),
+             space.getSpaceId(),
+             origin.actorId() == null ? "no identified user" : origin.actorId(),
+             origin.path());
+    return false;
+  }
+
+  /**
+   * Tells whether the user an origin names could read a node at the path it
+   * came from: its list as it stands, which a copy and a move keep, through
+   * the access manager of the workspace it came from. The user's ownership
+   * counts only for an exo:owneable node, whose owner a copy keeps, and only
+   * at that path; a copy of a node that is not owneable takes its
+   * destination folder's owner. A user no one knows, or whose identity cannot
+   * be built, reads nothing.
+   *
+   * @param session a session of the node's workspace
+   * @param node the node, at its destination
+   * @param origin who brought the node and the path it came from, the node's
+   *          own
+   * @return true when that user could read the node there
+   * @throws RepositoryException when the node's list or the access manager
+   *           cannot be read
+   */
+  boolean readsAtSource(ExtendedSession session, ExtendedNode node, ArrivalOrigin origin) throws RepositoryException {
+    Identity actor = getActor(origin);
+    if (actor == null) {
+      return false;
+    }
+    QPath path = null;
+    if (origin.path() != null && node.isNodeType(EXO_OWNEABLE)) {
+      path = session.getLocationFactory().parseAbsPath(origin.path()).getInternalPath();
+    }
+    String workspace = origin.workspace() == null ? session.getWorkspace().getName() : origin.workspace();
+    return getAccessManager(workspace).hasPermission(node.getACL(), new String[] { PermissionType.READ }, actor, path);
+  }
+
+  /**
+   * @return the access manager a session of a workspace of the current
+   *         repository checks with: the workspace's own when one is
+   *         configured, else the repository's
+   */
+  AccessManager getAccessManager(String workspace) throws RepositoryException {
+    ManageableRepository repository = repositoryService.getCurrentRepository();
+    AccessManager manager = (AccessManager) repository.getWorkspaceContainer(workspace).getComponent(AccessManager.class);
+    if (manager == null) {
+      throw new RepositoryException("Workspace " + workspace + " has no access manager");
+    }
+    return manager;
+  }
+
+  private Identity getActor(ArrivalOrigin origin) {
+    if (origin.actor() != null || origin.actorId() == null) {
+      return origin.actor();
+    }
+    try {
+      return authenticator.createIdentity(origin.actorId());
+    } catch (Exception e) {
+      LOG.warn("The identity of user {} could not be built: they read nothing the arrival handles", origin.actorId(), e);
+      return null;
+    }
+  }
+
+  /**
+   * @return the origin a failure record names: the node's own, the arrival's
+   *         with no path when the node's path was not read, none for an
+   *         arrival run without one
+   */
+  private static ArrivalOrigin recorded(ArrivalOrigin origin, ArrivalOrigin nodeOrigin) {
+    if (origin == null) {
+      return ArrivalOrigin.of(null, null, null);
+    }
+    return nodeOrigin == null ? origin.at(null) : nodeOrigin;
+  }
+
+  /**
+   * @return the list, or the administrators' entry alone, every right, when
+   *         it is empty, since the repository refuses to save an empty list
+   */
+  private static Map<String, List<String>> orAdministrators(Map<String, List<String>> list) {
     if (list.isEmpty()) {
       list.put(ADMINISTRATORS, new ArrayList<>(Arrays.asList(PermissionType.ALL)));
     }
