@@ -469,7 +469,8 @@ public class DocumentArrival {
           LOG.debug("Node {} left the arriving node's path before its turn and is skipped", id);
           return;
         }
-        nodeOrigin = origin == null ? null : origin.at(origin.path() + path.substring(arrivingPath.length()));
+        nodeOrigin = origin == null || origin.path() == null ? origin
+                                                              : origin.at(origin.path() + path.substring(arrivingPath.length()));
         current = guard.getAccessList(node);
         if (current == null) {
           LOG.debug("Node {} no longer carries an access list of its own and is skipped", id);

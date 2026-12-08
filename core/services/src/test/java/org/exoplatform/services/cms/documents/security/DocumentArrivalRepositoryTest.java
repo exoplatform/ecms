@@ -520,6 +520,22 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
   }
 
   /**
+   * An origin naming no path counts the user's ownership for no node, and
+   * fails none. Mutant: the missing path read as the text "null", whose
+   * parse fails every owneable node.
+   */
+  public void testAnOriginWithNoPathCountsNoOwnership() throws Exception {
+    String id = createdOwneable("john", personal + "/doc", list("marry", List.of("read")));
+    session.getWorkspace().move(personal + "/doc", DESTINATION + "/doc");
+
+    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, id, space, ArrivalOrigin.of(identity("john"), COLLABORATION_WS, null));
+
+    assertTrue(outcome.isComplete());
+    verify(recorder, never()).record(any());
+    assertEquals(list("marry", List.of("read")), accessList(DESTINATION + "/doc"));
+  }
+
+  /**
    * No user known: every node keeps its own list, without its owner's
    * entries. Mutant: an unknown user read as one who reads everything.
    */

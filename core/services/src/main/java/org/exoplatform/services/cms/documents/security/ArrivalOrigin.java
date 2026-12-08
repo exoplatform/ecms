@@ -30,7 +30,8 @@ import org.exoplatform.services.security.Identity;
  *          null when only the id is known, the identity then being built
  *          from it at the node's turn
  * @param workspace the workspace the node came from
- * @param path the path the node came from
+ * @param path the path the node came from; null when it is not known, the
+ *          user's ownership then counting for no node
  */
 public record ArrivalOrigin(String actorId, Identity actor, String workspace, String path) {
 
