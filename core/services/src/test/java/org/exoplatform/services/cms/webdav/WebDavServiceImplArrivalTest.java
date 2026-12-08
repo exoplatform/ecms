@@ -746,7 +746,8 @@ public class WebDavServiceImplArrivalTest {
     ArrivalOutcome outcome = mock(ArrivalOutcome.class);
     when(outcome.isComplete()).thenReturn(false);
     when(outcome.getFailedNodeIds()).thenReturn(List.of("added1"));
-    when(arrival.arrive("dms-system", "added1", space, origin())).thenReturn(outcome);
+    // any origin answers, so that a wrong one fails the verify below, not the stub
+    when(arrival.arrive(eq("dms-system"), eq("added1"), eq(space), any())).thenReturn(outcome);
     doAnswer(invocation -> {
       otherChildren.add(added);
       return Response.status(status).build();
