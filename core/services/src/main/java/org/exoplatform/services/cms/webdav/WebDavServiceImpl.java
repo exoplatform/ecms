@@ -106,6 +106,7 @@ import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
@@ -115,6 +116,7 @@ import org.exoplatform.services.jcr.webdav.Depth;
 import org.exoplatform.services.jcr.webdav.PreconditionException;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
+import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
@@ -382,7 +384,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
                                        overwriteHeader,
                                        uriInfo,
                                        body);
-    return arriveIfNeeded(response, path(repoPath), destination, siblingsBefore, true);
+    return arriveIfNeeded(response, workspaceName(repoPath), path(repoPath), destination, siblingsBefore, true);
   }
 
   /**
@@ -1031,7 +1033,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     }
     if (otherWorkspace && mayHaveCopied(response, depthHeader)) {
       // jcr copies the node to the other workspace, over an existing file too: no move listener sees it arrive
-      response = arriveIfNeeded(response, path(repoPath), destination, siblingsBefore, false);
+      response = arriveIfNeeded(response, workspaceName(repoPath), path(repoPath), destination, siblingsBefore, false);
     }
     markTempFilesToHidden(repoPath);
     return response;
@@ -1607,9 +1609,13 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   private String getCurrentUser() {
+    Identity identity = getCurrentIdentity();
+    return identity == null ? null : identity.getUserId();
+  }
+
+  private Identity getCurrentIdentity() {
     ConversationState conversationState = ConversationState.getCurrent();
-    return conversationState == null || conversationState.getIdentity() == null ? null
-                                                                                : conversationState.getIdentity().getUserId();
+    return conversationState == null ? null : conversationState.getIdentity();
   }
 
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
@@ -1713,8 +1719,11 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   /**
-   * Runs the arrival on a copy that lands in a space's drive from outside it:
-   * the copy keeps its source's access lists and owner. When the arrival fails
+   * Runs the arrival on a copy that lands in a space's drive from outside it,
+   * for the user making the request: a node of the copy takes the space's
+   * entries only when that user could read it at its source, and keeps its
+   * own list without its owner's entries otherwise, the administrators' entry
+   * alone standing in when nothing else is left. When the arrival fails
    * on any node, the request fails: a copy made onto a free name is deleted,
    * through a system session; one made over an existing file, which the
    * Overwrite step already removed for good, is kept, its failed nodes logged
@@ -1745,6 +1754,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * concurrent write onto that name.
    */
   private Response arriveIfNeeded(Response response,
+                                  String sourceWorkspace,
                                   String sourcePath,
                                   WebDavDestination destination,
                                   Set<String> siblingsBefore,
@@ -1760,6 +1770,8 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       return response;
     }
     DocumentArrival arrival = getDocumentArrival();
+    // an anonymous request, which only the anonymous legacy WebDAV feature lets through, is no identified user
+    ArrivalOrigin origin = ArrivalOrigin.of(isAnonymousUser() ? null : getCurrentIdentity(), sourceWorkspace, sourcePath);
     String copyId = null;
     String folderId = null;
     Space space;
@@ -1782,20 +1794,20 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       if (copyId == null) {
         LOG.error("Node added at {} not identified: any node there keeps its access lists", destination.nodePath());
       } else if (deletable) {
-        deleteUndecidedCopy(destination, drive, copyId, folderId);
+        deleteUndecidedCopy(destination, drive, copyId, folderId, origin);
       } else {
-        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, destination.workspace(), drive, folderId, null));
+        getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, destination.workspace(), drive, folderId, null, origin));
       }
       return failed;
     } finally {
       systemProvider.close();
     }
-    ArrivalOutcome outcome = arrival.arrive(destination.workspace(), copyId, space);
+    ArrivalOutcome outcome = arrival.arrive(destination.workspace(), copyId, space, origin);
     if (outcome.isComplete()) {
       return response;
     }
     if (deletable) {
-      deleteCopy(destination.workspace(), copyId, folderId, space, outcome);
+      deleteCopy(destination.workspace(), copyId, folderId, space, outcome, origin);
     } else {
       LOG.error("Node {} kept, over the file it replaced or moved from another workspace, though its arrival failed on nodes {}",
                 copyId,
@@ -1804,7 +1816,12 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     return failed;
   }
 
-  private void deleteCopy(String workspace, String copyId, String folderId, Space space, ArrivalOutcome outcome) {
+  private void deleteCopy(String workspace,
+                          String copyId,
+                          String folderId,
+                          Space space,
+                          ArrivalOutcome outcome,
+                          ArrivalOrigin origin) {
     SessionProvider systemProvider = SessionProvider.createSystemProvider();
     try {
       ExtendedSession session = (ExtendedSession) systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
@@ -1823,13 +1840,18 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
                                                                       workspace,
                                                                       getDocumentSpaceGuard().getDriveRoot(space),
                                                                       folderId,
-                                                                      null));
+                                                                      null,
+                                                                      origin));
     } finally {
       systemProvider.close();
     }
   }
 
-  private void deleteUndecidedCopy(WebDavDestination destination, String drive, String copyId, String folderId) {
+  private void deleteUndecidedCopy(WebDavDestination destination,
+                                   String drive,
+                                   String copyId,
+                                   String folderId,
+                                   ArrivalOrigin origin) {
     SessionProvider systemProvider = SessionProvider.createSystemProvider();
     try {
       ExtendedSession session = (ExtendedSession) systemProvider.getSession(destination.workspace(),
@@ -1839,7 +1861,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       LOG.error("Copy {} deleted: whether it arrives in a space could not be read", copyId);
     } catch (Exception e) {
       LOG.error("Copy {} could not be deleted: it keeps its source's access lists", copyId, e);
-      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, destination.workspace(), drive, folderId, null));
+      getArrivalFailureRecorder().record(ArrivalFailureRecord.arrival(copyId, destination.workspace(), drive, folderId, null, origin));
     } finally {
       systemProvider.close();
     }

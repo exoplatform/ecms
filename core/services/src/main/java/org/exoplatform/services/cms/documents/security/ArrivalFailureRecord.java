@@ -52,6 +52,16 @@ import java.util.Map;
  * @param keptAncestorId for a restore, the node's nearest ancestor in the
  *          restored subtree that carries its own list and that the restore
  *          kept, as the restore decided it; null for none
+ * @param actorId for an arrival, the user who copied or moved the node, whose
+ *          reading of it at its source decides whether it takes the folder's
+ *          entries; null when no user was known, or for a record written
+ *          before the arrival read it, the retry then merging nothing
+ * @param sourceWorkspace for an arrival, the workspace the node came from;
+ *          null when the arrival named none, the retry then reading the
+ *          node's own workspace
+ * @param sourcePath for an arrival, the path the node itself came from; null
+ *          when the node's path could not be read or the arrival named none,
+ *          the user's ownership then counting for nothing at the retry
  */
 public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String nodeId,
@@ -61,7 +71,10 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    Map<String, List<String>> accessList,
                                    Map<String, List<String>> before,
                                    Map<String, List<String>> broughtBack,
-                                   String keptAncestorId) {
+                                   String keptAncestorId,
+                                   String actorId,
+                                   String sourceWorkspace,
+                                   String sourcePath) {
 
   /**
    * @param nodeId the node's id
@@ -70,13 +83,16 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
    * @param destinationFolderId the folder whose entries the node takes
    * @param accessList the node's list as the arrival left it, null in the
    *          cases the record's own accessList names
+   * @param origin who brought the node and the path it came from, the node's
+   *          own
    * @return the record of a failed arrival
    */
   public static ArrivalFailureRecord arrival(String nodeId,
                                              String workspace,
                                              String drive,
                                              String destinationFolderId,
-                                             Map<String, List<String>> accessList) {
+                                             Map<String, List<String>> accessList,
+                                             ArrivalOrigin origin) {
     return new ArrivalFailureRecord(ArrivalFailureCase.ARRIVAL,
                                     nodeId,
                                     workspace,
@@ -85,7 +101,32 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     accessList,
                                     null,
                                     null,
-                                    null);
+                                    null,
+                                    origin.actorId(),
+                                    origin.workspace(),
+                                    origin.path());
+  }
+
+  /**
+   * @param nodeId the node's id
+   * @param workspace the node's workspace
+   * @param drive the path of the destination folder's drive
+   * @param destinationFolderId the folder whose entries the node takes
+   * @param accessList the node's list as the arrival left it, null in the
+   *          cases the record's own accessList names
+   * @return the record of a failed arrival that names no origin
+   * @deprecated the record names the arrival's origin: use
+   *             {@link #arrival(String, String, String, String, Map, ArrivalOrigin)};
+   *             since 7.3.0, kept until documents and processes pass an
+   *             origin, for removal in this eXip
+   */
+  @Deprecated(since = "7.3.0", forRemoval = true)
+  public static ArrivalFailureRecord arrival(String nodeId,
+                                             String workspace,
+                                             String drive,
+                                             String destinationFolderId,
+                                             Map<String, List<String>> accessList) {
+    return arrival(nodeId, workspace, drive, destinationFolderId, accessList, ArrivalOrigin.of(null, null, null));
   }
 
   /**
@@ -115,7 +156,10 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     accessList,
                                     null,
                                     null,
-                                    keptAncestorId);
+                                    keptAncestorId,
+                                    null,
+                                    null,
+                                    null);
   }
 
   /**
@@ -140,7 +184,17 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     null,
                                     before,
                                     broughtBack,
+                                    null,
+                                    null,
+                                    null,
                                     null);
+  }
+
+  /**
+   * @return the origin an arrival's record names, for the retry
+   */
+  public ArrivalOrigin toOrigin() {
+    return ArrivalOrigin.recorded(actorId, sourceWorkspace, sourcePath);
   }
 
 }
