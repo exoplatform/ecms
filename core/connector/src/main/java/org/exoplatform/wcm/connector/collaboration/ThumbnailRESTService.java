@@ -78,6 +78,9 @@ public class ThumbnailRESTService implements ResourceContainer {
    */
   private static final String CACHE_CONTROL_PRIVATE = "private";
 
+  /** The media type of every thumbnail and original image answer. */
+  private static final String IMAGE_MEDIA_TYPE = "image";
+
   private final RepositoryService repositoryService_;
   private final ThumbnailService thumbnailService_;
   private final NodeFinder nodeFinder_;
@@ -271,7 +274,7 @@ public class ThumbnailRESTService implements ResourceContainer {
           ThumbnailPlugin thumbnailPlugin = (ThumbnailPlugin) plugin;
           if (thumbnailPlugin.getMimeTypes().contains(mimeType)) {
             InputStream inputStream = content.getProperty("jcr:data").getStream();
-            return Response.ok(inputStream, "image")
+            return Response.ok(inputStream, IMAGE_MEDIA_TYPE)
                            .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
                            .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
                            .build();
@@ -342,7 +345,7 @@ public class ThumbnailRESTService implements ResourceContainer {
             if(thumbnailNode.hasProperty(propertyName)) {
               inputStream = thumbnailNode.getProperty(propertyName).getStream();
             }
-            return Response.ok(inputStream, "image")
+            return Response.ok(inputStream, IMAGE_MEDIA_TYPE)
                            .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
                            .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
                            .build();
@@ -378,7 +381,7 @@ public class ThumbnailRESTService implements ResourceContainer {
 
         if(thumbnailNode.hasProperty(propertyName)) {
           InputStream inputStream = thumbnailNode.getProperty(propertyName).getStream();
-          return Response.ok(inputStream, "image")
+          return Response.ok(inputStream, IMAGE_MEDIA_TYPE)
                          .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
                          .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
                          .build();

@@ -87,7 +87,7 @@ public class RESTImagesRendererServiceCacheControlTest {
   private RESTImagesRendererService  service;
 
   @Before
-  public void setUp() throws Exception {
+  public void setUp() {
     wcmCoreUtils = mockStatic(WCMCoreUtils.class);
     // no node of these tests is in the trash, whatever trash rule the connector applies
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(trashService);
