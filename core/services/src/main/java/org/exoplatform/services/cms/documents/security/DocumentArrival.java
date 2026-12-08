@@ -68,7 +68,8 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * the nodes are reached; the folder lies outside the arriving subtree. The
  * same rules apply node by node through {@link #handleNode}, which a restore
  * from the trash or the quarantine, the retry of a failure and the upgrade
- * step call.
+ * step call; an arrival step that names no origin, a restore's, merges the
+ * folder's entries whoever brought the node.
  */
 public class DocumentArrival {
 

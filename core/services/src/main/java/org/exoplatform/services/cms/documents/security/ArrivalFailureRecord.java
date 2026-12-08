@@ -56,8 +56,12 @@ import java.util.Map;
  *          reading of it at its source decides whether it takes the folder's
  *          entries; null when no user was known, or for a record written
  *          before the arrival read it, the retry then merging nothing
- * @param sourceWorkspace for an arrival, the workspace the node came from
- * @param sourcePath for an arrival, the path the node itself came from
+ * @param sourceWorkspace for an arrival, the workspace the node came from;
+ *          null when the arrival named none, the retry then reading the
+ *          node's own workspace
+ * @param sourcePath for an arrival, the path the node itself came from; null
+ *          when the node's path could not be read or the arrival named none,
+ *          the user's ownership then counting for nothing at the retry
  */
 public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String nodeId,

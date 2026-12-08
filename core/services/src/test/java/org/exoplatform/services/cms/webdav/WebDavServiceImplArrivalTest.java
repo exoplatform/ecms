@@ -321,12 +321,32 @@ public class WebDavServiceImplArrivalTest {
     ExtendedNode copy = copyArrivingInTheSpace();
     ArrivalOutcome outcome = mock(ArrivalOutcome.class);
     when(outcome.isComplete()).thenReturn(true);
-    when(arrival.arrive("collaboration", "copy1", space, origin())).thenReturn(outcome);
+    // any origin answers, so that a wrong one fails the verify below, not the stub
+    when(arrival.arrive(eq("collaboration"), eq("copy1"), eq(space), any())).thenReturn(outcome);
 
     assertEquals(HTTPStatus.CREATED, copy(null).getStatus());
 
     verify(arrival).arrive("collaboration", "copy1", space, origin());
     verify(copy, never()).remove();
+  }
+
+  /**
+   * A copy made with no user on the request, which the anonymous legacy
+   * WebDAV feature lets through, arrives for no identified user, who reads
+   * none of its nodes. Mutant: no user read as the platform, which reads them
+   * all.
+   */
+  @Test
+  public void testACopyWithNoUserArrivesForNoIdentifiedUser() throws Exception {
+    copyArrivingInTheSpace();
+    ConversationState.setCurrent(null);
+    ArrivalOutcome outcome = mock(ArrivalOutcome.class);
+    when(outcome.isComplete()).thenReturn(true);
+    when(arrival.arrive(eq("collaboration"), eq("copy1"), eq(space), any())).thenReturn(outcome);
+
+    assertEquals(HTTPStatus.CREATED, copy(null).getStatus());
+
+    verify(arrival).arrive("collaboration", "copy1", space, ArrivalOrigin.of(null, "collaboration", SOURCE_PATH));
   }
 
   @Test
@@ -843,7 +863,7 @@ public class WebDavServiceImplArrivalTest {
     ArrivalOutcome outcome = mock(ArrivalOutcome.class);
     when(outcome.isComplete()).thenReturn(false);
     when(outcome.getFailedNodeIds()).thenReturn(List.of("child1"));
-    when(arrival.arrive("collaboration", "copy1", space, origin())).thenReturn(outcome);
+    when(arrival.arrive(eq("collaboration"), eq("copy1"), eq(space), any())).thenReturn(outcome);
   }
 
   private static ExtendedNode named(String name, ExtendedNode node) throws Exception {
