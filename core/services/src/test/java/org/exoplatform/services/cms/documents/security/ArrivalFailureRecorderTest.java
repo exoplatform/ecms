@@ -62,6 +62,10 @@ public class ArrivalFailureRecorderTest {
 
   private static final String         NODE_ID = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
+  private static final ArrivalOrigin ORIGIN = ArrivalOrigin.recorded("john",
+                                                                     "collaboration",
+                                                                     "/Users/j___/jo___/joh___/john/Private/doc");
+
   private SettingService              settingService;
 
   private ArrivalFailureRecorder      recorder;
@@ -124,7 +128,8 @@ public class ArrivalFailureRecorderTest {
                                                                            "collaboration",
                                                                            "/Groups/spaces/sales",
                                                                            "folder1",
-                                                                           null));
+                                                                           null,
+                                                                           ORIGIN));
     stored.put("broken", SettingValue.create("not a record"));
 
     Map<String, ArrivalFailureRecord> records = recorder.getRecords();
@@ -161,7 +166,7 @@ public class ArrivalFailureRecorderTest {
   public void testOneNodesRecordsAreReadInTheOrderOfTheirStamps() {
     storeWrites();
     String restoreKey = recorder.record(versionRestore());
-    recorder.record(ArrivalFailureRecord.arrival("other", "collaboration", "/Groups/spaces/sales", "folder1", null));
+    recorder.record(ArrivalFailureRecord.arrival("other", "collaboration", "/Groups/spaces/sales", "folder1", null, ORIGIN));
     String arrivalKey = recorder.record(arrival());
 
     Map<String, ArrivalFailureRecord> records = recorder.getRecords(NODE_ID);
@@ -228,6 +233,28 @@ public class ArrivalFailureRecorderTest {
     assertTrue(errors().isEmpty());
   }
 
+  /**
+   * An arrival's record keeps who brought the node and the path it came from,
+   * which the retry reads; one written before the record named them reads
+   * back naming no user, whom the retry reads as reading nothing. Mutant: the
+   * origin left out of the stored value.
+   */
+  @Test
+  public void testAnArrivalRecordKeepsItsOriginAndAnOlderOneNamesNoUser() {
+    storeWrites();
+    String key = recorder.record(arrival());
+    stored.put("older:ARRIVAL:0000000000001-000000000001-u",
+               SettingValue.create("{\"failureCase\":\"ARRIVAL\",\"nodeId\":\"older\",\"workspace\":\"collaboration\","
+                   + "\"drive\":\"/Groups/spaces/sales\",\"destinationFolderId\":\"folder1\",\"accessList\":null,"
+                   + "\"before\":null,\"broughtBack\":null,\"keptAncestorId\":null}"));
+
+    Map<String, ArrivalFailureRecord> records = recorder.getRecords();
+
+    assertEquals(ORIGIN, records.get(key).toOrigin());
+    assertEquals(ArrivalOrigin.recorded(null, null, null), records.get("older:ARRIVAL:0000000000001-000000000001-u").toOrigin());
+    assertTrue(errors().isEmpty());
+  }
+
   @Test
   public void testAFailedWriteIsTriedOnceMoreWithTheSameKey() {
     doThrow(new IllegalStateException("UK_STG_SCOPE_01")).doNothing()
@@ -269,7 +296,7 @@ public class ArrivalFailureRecorderTest {
     Map<String, List<String>> list = new LinkedHashMap<>();
     list.put("john", List.of("read", "add_node", "set_property", "remove"));
     list.put("*:/spaces/sales", List.of("read"));
-    return ArrivalFailureRecord.arrival(NODE_ID, "collaboration", "/Groups/spaces/sales", "folder1", list);
+    return ArrivalFailureRecord.arrival(NODE_ID, "collaboration", "/Groups/spaces/sales", "folder1", list, ORIGIN);
   }
 
   private static ArrivalFailureRecord versionRestore() {
