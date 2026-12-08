@@ -49,6 +49,7 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.security.Authenticator;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.BaseWCMTestCase;
 import org.exoplatform.social.core.space.model.Space;
@@ -96,6 +97,8 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
 
   private Space                       space;
 
+  private String                      personal;
+
   private Logger                      auditLogger;
 
   private Level                       auditLevel;
@@ -132,6 +135,9 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     folder(DESTINATION,
            list("manager:/spaces/arrivalsales", ALL, "*:/spaces/arrivalsales", List.of("read"), "*:/platform/administrators", ALL));
     folder(SOURCE, list("john", ALL, "marry", ALL, "*:/platform/administrators", ALL));
+    personal = newArrival().getAccessManager(COLLABORATION_WS).getPersonalFolderPath("john") + "/ArrivalPersonal";
+    remove(personal);
+    folder(personal, list("john", ALL, "*:/platform/administrators", ALL));
     auditLogger = (Logger) LoggerFactory.getLogger(SpaceSecurityAudit.LOGGER_NAME);
     auditLevel = auditLogger.getLevel();
     auditLogger.setLevel(Level.INFO);
@@ -150,6 +156,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     remove(OTHER_DRIVE);
     remove(TRASH);
     remove(QUARANTINE);
+    remove(personal);
     session.logout();
     super.tearDown();
   }
@@ -158,7 +165,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     String id = created("john", SOURCE + "/doc", list("john", ALL, "james", List.of("read")));
     moveIntoDestination("doc");
 
-    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, id, space);
+    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, id, space, bySystem("doc"));
 
     assertEquals(list("james",
                       List.of("read"),
@@ -178,7 +185,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     String id = created("john", SOURCE + "/doc", list("john", ALL));
     moveIntoDestination("doc");
 
-    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, id, space);
+    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, id, space, bySystem("doc"));
 
     assertEquals(accessList(DESTINATION), accessList(DESTINATION + "/doc"));
     assertTrue(outcome.isComplete());
@@ -195,7 +202,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     moveIntoDestination("folder");
     List<String> selected = new ArrayList<>();
 
-    ArrivalOutcome outcome = arrivalRecordingTheSelection(selected).arrive(COLLABORATION_WS, folderId, space);
+    ArrivalOutcome outcome = arrivalRecordingTheSelection(selected).arrive(COLLABORATION_WS, folderId, space, bySystem("folder"));
 
     assertEquals(List.of(fileId), selected);
     Map<String, List<String>> destination = accessList(DESTINATION);
@@ -217,7 +224,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     created("john", SOURCE + "/request/attachment", list("john", ALL));
     moveIntoDestination("request");
 
-    newArrival().arrive(COLLABORATION_WS, folderId, space);
+    newArrival().arrive(COLLABORATION_WS, folderId, space, bySystem("request"));
 
     Map<String, List<String>> destination = accessList(DESTINATION);
     assertEquals(merged(list("john", ALL), destination), accessList(DESTINATION + "/request/attachment"));
@@ -236,7 +243,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     moveIntoDestination("G");
     List<String> selected = new ArrayList<>();
 
-    ArrivalOutcome outcome = arrivalRecordingTheSelection(selected).arrive(COLLABORATION_WS, folderId, space);
+    ArrivalOutcome outcome = arrivalRecordingTheSelection(selected).arrive(COLLABORATION_WS, folderId, space, bySystem("G"));
 
     assertEquals(List.of(fileId), selected);
     assertEquals(accessList(DESTINATION), accessList(DESTINATION + "/G/P/f"));
@@ -250,7 +257,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     moveIntoDestination("it's");
     List<String> selected = new ArrayList<>();
 
-    ArrivalOutcome outcome = arrivalRecordingTheSelection(selected).arrive(COLLABORATION_WS, folderId, space);
+    ArrivalOutcome outcome = arrivalRecordingTheSelection(selected).arrive(COLLABORATION_WS, folderId, space, bySystem("it's"));
 
     assertEquals(List.of(childId), selected);
     assertEquals(accessList(DESTINATION), accessList(DESTINATION + "/it's/child"));
@@ -278,7 +285,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
       }
     };
 
-    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space);
+    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space, bySystem("%"));
 
     assertTrue(selected.toString(), selected.contains(siblingId));
     assertEquals(list("john", ALL), accessList(DESTINATION + "/xay/child"));
@@ -310,7 +317,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
       }
     });
 
-    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space);
+    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space, bySystem("folder"));
 
     assertEquals(list("john", ALL, "james", List.of("read")), accessList(DESTINATION + "/moved"));
     assertNull(accessList(DESTINATION + "/folder/stripped"));
@@ -333,13 +340,13 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     doThrow(new RepositoryException("read failure")).when(guard)
                                                     .getAccessList(argThat(node -> pathOf(node).endsWith("/folder/failing")));
 
-    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, folderId, space);
+    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, folderId, space, bySystem("folder"));
 
     assertEquals(List.of(failingId), outcome.getFailedNodeIds());
     assertEquals(2, outcome.getRemovals());
     assertEquals(list("john", ALL, "james", List.of("read")), accessList(DESTINATION + "/folder/failing"));
     assertEquals(accessList(DESTINATION), accessList(DESTINATION + "/folder/other"));
-    verify(recorder).record(ArrivalFailureRecord.arrival(failingId, COLLABORATION_WS, DRIVE, destinationId, null));
+    verify(recorder).record(ArrivalFailureRecord.arrival(failingId, COLLABORATION_WS, DRIVE, destinationId, null, bySystem("folder/failing")));
   }
 
   /**
@@ -361,7 +368,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
       }
     };
 
-    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space);
+    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space, bySystem("folder"));
 
     assertEquals(List.of(failingId), outcome.getFailedNodeIds());
     assertEquals(1, outcome.getRemovals());
@@ -370,7 +377,8 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
                                                          COLLABORATION_WS,
                                                          DRIVE,
                                                          destinationId,
-                                                         list("john", ALL, "james", List.of("read"))));
+                                                         list("john", ALL, "james", List.of("read")),
+                                                         bySystem("folder/failing")));
     assertEquals(1, auditLines().size());
   }
 
@@ -391,7 +399,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
       }
     };
 
-    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space);
+    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space, bySystem("folder"));
 
     assertTrue(outcome.isComplete());
     assertEquals(2, outcome.getRemovals());
@@ -419,11 +427,156 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
       }
     };
 
-    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space);
+    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space, bySystem("folder"));
 
     assertEquals(List.of(folderId), outcome.getFailedNodeIds());
     assertEquals(list("john", ALL), accessList(DESTINATION + "/folder"));
-    verify(recorder).record(ArrivalFailureRecord.arrival(folderId, COLLABORATION_WS, DRIVE, destinationId, null));
+    verify(recorder).record(ArrivalFailureRecord.arrival(folderId, COLLABORATION_WS, DRIVE, destinationId, null, bySystem("folder")));
+  }
+
+  /**
+   * A node its mover could not read where it came from keeps its own list,
+   * without its owner's entries; the folder they could read takes the
+   * destination's entries. Mutants: the reader check removed, every node
+   * merged; inverted.
+   */
+  public void testANodeItsMoverCouldNotReadKeepsItsListWithoutItsOwner() throws Exception {
+    String folderId = created("john", SOURCE + "/folder", list("john", ALL, "marry", List.of("read")));
+    created("john", SOURCE + "/folder/f1", list("john", ALL, "james", List.of("read")));
+    moveIntoDestination("folder");
+
+    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, folderId, space, by("marry", SOURCE + "/folder"));
+
+    assertTrue(outcome.isComplete());
+    assertEquals(2, outcome.getRemovals());
+    assertEquals(merged(list("marry", List.of("read")), accessList(DESTINATION)), accessList(DESTINATION + "/folder"));
+    assertEquals(list("james", List.of("read")), accessList(DESTINATION + "/folder/f1"));
+  }
+
+  /**
+   * A node its mover could not read whose only entry is its owner's keeps the
+   * administrators' entry alone, the repository refusing an empty list.
+   * Mutant: the empty list written, its save refused, the node recorded.
+   */
+  public void testANodeItsMoverCouldNotReadLeftWithNoEntryKeepsTheAdministratorsAlone() throws Exception {
+    String folderId = created("john", SOURCE + "/folder", list("john", ALL, "marry", List.of("read")));
+    created("john", SOURCE + "/folder/f1", list("john", ALL));
+    moveIntoDestination("folder");
+
+    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, folderId, space, by("marry", SOURCE + "/folder"));
+
+    assertTrue(outcome.isComplete());
+    assertEquals(list(DocumentArrival.ADMINISTRATORS, ALL), accessList(DESTINATION + "/folder/f1"));
+    verify(recorder, never()).record(any());
+  }
+
+  /**
+   * An owneable node in its owner's own personal folder, whose list does not
+   * name them, is one they read there: moved by them, it takes the folder's
+   * entries. Mutants: ownership never counted; counted at the destination,
+   * where it gives nothing.
+   */
+  public void testAnOwneableNodeItsMoverOwnsInTheirPersonalFolderTakesTheFolderEntries() throws Exception {
+    String id = createdOwneable("john", personal + "/doc", list("marry", List.of("read")));
+    session.getWorkspace().move(personal + "/doc", DESTINATION + "/doc");
+
+    newArrival().arrive(COLLABORATION_WS, id, space, by("john", personal + "/doc"));
+
+    assertEquals(merged(list("marry", List.of("read")), accessList(DESTINATION)), accessList(DESTINATION + "/doc"));
+  }
+
+  /**
+   * The same owneable node coming from outside its owner's personal folder is
+   * one they do not read: it keeps its list.
+   */
+  public void testAnOwneableNodeItsMoverOwnsOutsideTheirPersonalFolderKeepsItsList() throws Exception {
+    String id = createdOwneable("john", personal + "/doc", list("marry", List.of("read")));
+    session.getWorkspace().move(personal + "/doc", SOURCE + "/doc");
+    moveIntoDestination("doc");
+
+    newArrival().arrive(COLLABORATION_WS, id, space, by("john", SOURCE + "/doc"));
+
+    assertEquals(list("marry", List.of("read")), accessList(DESTINATION + "/doc"));
+  }
+
+  /**
+   * A node that is not owneable is checked without ownership: copied into a
+   * folder its copier owns, it takes that folder's owner, so the copier would
+   * read it as its owner though they did not own it at its source. Mutant:
+   * ownership counted for every node.
+   */
+  public void testACopyOfANodeNotOwneableIsCheckedWithoutOwnership() throws Exception {
+    folder(DESTINATION, list("manager:/spaces/arrivalsales", ALL, "john", ALL, "*:/platform/administrators", ALL));
+    created("john", DESTINATION + "/johns", list("john", ALL, "*:/platform/administrators", ALL));
+    createdNotOwneable("john", personal + "/doc", list("marry", List.of("read")));
+    session.getWorkspace().copy(personal + "/doc", DESTINATION + "/johns/doc");
+    ExtendedNode copy = (ExtendedNode) session.getItem(DESTINATION + "/johns/doc");
+    assertFalse(copy.isNodeType("exo:owneable"));
+    assertEquals("john", copy.getACL().getOwner());
+
+    newArrival().arrive(COLLABORATION_WS, copy.getIdentifier(), space, by("john", personal + "/doc"));
+
+    assertEquals(list("marry", List.of("read")), accessList(DESTINATION + "/johns/doc"));
+  }
+
+  /**
+   * No user known: every node keeps its own list, without its owner's
+   * entries. Mutant: an unknown user read as one who reads everything.
+   */
+  public void testAnArrivalWithNoKnownUserMergesNothing() throws Exception {
+    String folderId = created("john", SOURCE + "/folder", list("john", ALL, "marry", List.of("read")));
+    created("john", SOURCE + "/folder/f1", list("john", ALL, "james", List.of("read")));
+    moveIntoDestination("folder");
+
+    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS,
+                                                 folderId,
+                                                 space,
+                                                 ArrivalOrigin.of(null, COLLABORATION_WS, SOURCE + "/folder"));
+
+    assertTrue(outcome.isComplete());
+    assertEquals(list("marry", List.of("read")), accessList(DESTINATION + "/folder"));
+    assertEquals(list("james", List.of("read")), accessList(DESTINATION + "/folder/f1"));
+  }
+
+  /**
+   * The retry's arrival step names the user a failure record kept, whose
+   * identity is built from their id at the node's turn. Mutant: a recorded
+   * user read as no one.
+   */
+  public void testARecordedUserIsReadWithTheIdentityBuiltFromTheirId() throws Exception {
+    String id = placed("john", "doc", list("john", ALL, "james", List.of("read")));
+    when(authenticator.createIdentity("james")).thenReturn(identity("james"));
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id,
+                                                                 NodeArrivalStep.arrival(null,
+                                                                                         ArrivalOrigin.recorded("james",
+                                                                                                                COLLABORATION_WS,
+                                                                                                                SOURCE + "/doc")),
+                                                                 DocumentArrival.SOURCE_RETRY));
+
+    assertEquals(NodeArrivalStatus.WRITTEN, outcome.status());
+    assertEquals(merged(list("james", List.of("read")), accessList(DESTINATION)), accessList(DESTINATION + "/doc"));
+  }
+
+  /**
+   * A recorded user whose identity cannot be built reads nothing; an arrival
+   * step whose user could not read the node removes its owner's entries
+   * alone. Mutants: the step merging whoever brought the node; a failed
+   * identity read as one who reads everything.
+   */
+  public void testAnArrivalStepWhoseUserCouldNotReadTheNodeMergesNothing() throws Exception {
+    String id = placed("john", "doc", list("john", ALL, "james", List.of("read")));
+    when(authenticator.createIdentity("james")).thenThrow(new IllegalStateException("organization"));
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id,
+                                                                 NodeArrivalStep.arrival(null,
+                                                                                         ArrivalOrigin.recorded("james",
+                                                                                                                COLLABORATION_WS,
+                                                                                                                SOURCE + "/doc")),
+                                                                 DocumentArrival.SOURCE_RETRY));
+
+    assertEquals(NodeArrivalStatus.WRITTEN, outcome.status());
+    assertEquals(list("james", List.of("read")), accessList(DESTINATION + "/doc"));
   }
 
   public void testANodeGoneBeforeItsArrivalIsNoFailure() throws Exception {
@@ -431,7 +584,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     ((Node) session.getItem(SOURCE + "/doc")).remove();
     session.save();
 
-    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, id, space);
+    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, id, space, bySystem("doc"));
 
     assertTrue(outcome.isComplete());
     assertEquals(0, outcome.getRemovals());
@@ -867,6 +1020,15 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
                                   null);
   }
 
+  /**
+   * @param name the arriving node's path below the source folder
+   * @return the origin of an arrival made by the platform itself, which reads
+   *         every node
+   */
+  private ArrivalOrigin bySystem(String name) {
+    return ArrivalOrigin.of(new Identity(IdentityConstants.SYSTEM), COLLABORATION_WS, SOURCE + "/" + name);
+  }
+
   private DocumentArrival newArrival() {
     return new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator);
   }
@@ -920,6 +1082,55 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
         ((ExtendedNode) node).setPermissions(permissions(list));
       }
       session.save();
+      assertEquals(user, ((ExtendedNode) node).getACL().getOwner());
+      return ((ExtendedNode) node).getIdentifier();
+    } finally {
+      applySystemSession();
+    }
+  }
+
+  /**
+   * @return the origin of an arrival a user made, from a path
+   */
+  private ArrivalOrigin by(String user, String path) {
+    return ArrivalOrigin.of(identity(user), COLLABORATION_WS, path);
+  }
+
+  /**
+   * Creates a node as a user, with a list of its own, then removes the
+   * owneable mixin the workspace's action adds to every new node; the session
+   * is the system's again afterwards.
+   */
+  private void createdNotOwneable(String user, String path, Map<String, List<String>> list) throws Exception {
+    applyUserSession(user, "gtn", COLLABORATION_WS);
+    try {
+      int index = path.lastIndexOf('/');
+      Node node = ((Node) session.getItem(path.substring(0, index))).addNode(path.substring(index + 1), "nt:unstructured");
+      node.addMixin("exo:privilegeable");
+      ((ExtendedNode) node).setPermissions(permissions(list));
+      session.save();
+      node.removeMixin("exo:owneable");
+      session.save();
+      assertFalse(node.isNodeType("exo:owneable"));
+    } finally {
+      applySystemSession();
+    }
+  }
+
+  /**
+   * Creates an owneable node as a user, with a list of its own, so that the
+   * user owns it; the session is the system's again afterwards.
+   */
+  private String createdOwneable(String user, String path, Map<String, List<String>> list) throws Exception {
+    applyUserSession(user, "gtn", COLLABORATION_WS);
+    try {
+      int index = path.lastIndexOf('/');
+      Node node = ((Node) session.getItem(path.substring(0, index))).addNode(path.substring(index + 1), "nt:unstructured");
+      node.addMixin("exo:owneable");
+      node.addMixin("exo:privilegeable");
+      ((ExtendedNode) node).setPermissions(permissions(list));
+      session.save();
+      assertTrue(node.isNodeType("exo:owneable"));
       assertEquals(user, ((ExtendedNode) node).getACL().getOwner());
       return ((ExtendedNode) node).getIdentifier();
     } finally {

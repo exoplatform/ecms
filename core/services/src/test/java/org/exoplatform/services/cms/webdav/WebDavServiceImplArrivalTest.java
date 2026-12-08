@@ -61,6 +61,7 @@ import org.exoplatform.commons.api.settings.ExoFeatureService;
 import org.exoplatform.commons.utils.MimeTypeResolver;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecord;
 import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
+import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
@@ -128,6 +129,8 @@ public class WebDavServiceImplArrivalTest {
 
   private Response            copyResponse   = Response.status(HTTPStatus.CREATED).build();
 
+  private final Identity      actor          = new Identity("john");
+
   @Before
   public void setUp() throws Exception {
     webDavService = mock(WebDavServiceImpl.class, withSettings().defaultAnswer(CALLS_REAL_METHODS));
@@ -193,7 +196,7 @@ public class WebDavServiceImplArrivalTest {
     }).when(webDavService).copyThroughJcr(any(), any(), any(), any(), any(), any(), any(), any(), any());
     doReturn(Response.status(HTTPStatus.CREATED).build()).when(webDavService)
                                                          .moveThroughJcr(any(), any(), any(), any(), any(), any(), any(), any(), any());
-    ConversationState.setCurrent(new ConversationState(new Identity("john")));
+    ConversationState.setCurrent(new ConversationState(actor));
   }
 
   @After
@@ -318,11 +321,11 @@ public class WebDavServiceImplArrivalTest {
     ExtendedNode copy = copyArrivingInTheSpace();
     ArrivalOutcome outcome = mock(ArrivalOutcome.class);
     when(outcome.isComplete()).thenReturn(true);
-    when(arrival.arrive("collaboration", "copy1", space)).thenReturn(outcome);
+    when(arrival.arrive("collaboration", "copy1", space, origin())).thenReturn(outcome);
 
     assertEquals(HTTPStatus.CREATED, copy(null).getStatus());
 
-    verify(arrival).arrive("collaboration", "copy1", space);
+    verify(arrival).arrive("collaboration", "copy1", space, origin());
     verify(copy, never()).remove();
   }
 
@@ -333,7 +336,7 @@ public class WebDavServiceImplArrivalTest {
 
     assertEquals(HTTPStatus.CREATED, copy(null).getStatus());
 
-    verify(arrival, never()).arrive(any(), any(), any());
+    verify(arrival, never()).arrive(any(), any(), any(), any());
   }
 
   @Test
@@ -342,7 +345,7 @@ public class WebDavServiceImplArrivalTest {
 
     assertEquals(HTTPStatus.CREATED, copy("0").getStatus());
 
-    verify(arrival, never()).arrive(any(), any(), any());
+    verify(arrival, never()).arrive(any(), any(), any(), any());
   }
 
   @Test
@@ -377,7 +380,7 @@ public class WebDavServiceImplArrivalTest {
 
     assertEquals(HTTPStatus.INTERNAL_ERROR, copy(null).getStatus());
 
-    verify(recorder).record(ArrivalFailureRecord.arrival("copy1", "collaboration", "/Groups/spaces/sales", "folder1", null));
+    verify(recorder).record(ArrivalFailureRecord.arrival("copy1", "collaboration", "/Groups/spaces/sales", "folder1", null, origin()));
   }
 
   @Test
@@ -389,7 +392,7 @@ public class WebDavServiceImplArrivalTest {
 
     verify(copy).remove();
     verify(systemSession).save();
-    verify(arrival, never()).arrive(any(), any(), any());
+    verify(arrival, never()).arrive(any(), any(), any(), any());
   }
 
   @Test
@@ -401,7 +404,7 @@ public class WebDavServiceImplArrivalTest {
     assertEquals(HTTPStatus.INTERNAL_ERROR, copy(null).getStatus());
 
     verify(copy, never()).remove();
-    verify(recorder).record(ArrivalFailureRecord.arrival("copy1", "collaboration", "/Groups/spaces/sales", "folder1", null));
+    verify(recorder).record(ArrivalFailureRecord.arrival("copy1", "collaboration", "/Groups/spaces/sales", "folder1", null, origin()));
   }
 
   @Test
@@ -461,7 +464,7 @@ public class WebDavServiceImplArrivalTest {
     when(arrival.getArrivalSpace(eq(sourcePath), any())).thenReturn(space);
     ArrivalOutcome outcome = mock(ArrivalOutcome.class);
     when(outcome.isComplete()).thenReturn(true);
-    when(arrival.arrive("collaboration", "copy1", space)).thenReturn(outcome);
+    when(arrival.arrive("collaboration", "copy1", space, ArrivalOrigin.of(actor, "collaboration", sourcePath))).thenReturn(outcome);
 
     Response response = webDavService.copy("repository",
                                            "collaboration" + sourcePath,
@@ -474,7 +477,7 @@ public class WebDavServiceImplArrivalTest {
                                            null);
 
     assertEquals(HTTPStatus.CREATED, response.getStatus());
-    verify(arrival).arrive("collaboration", "copy1", space);
+    verify(arrival).arrive("collaboration", "copy1", space, ArrivalOrigin.of(actor, "collaboration", sourcePath));
     verify(copy, never()).remove();
   }
 
@@ -516,8 +519,8 @@ public class WebDavServiceImplArrivalTest {
 
     assertEquals(HTTPStatus.INTERNAL_ERROR, copy(null).getStatus());
 
-    verify(arrival).arrive("collaboration", "copy1", space);
-    verify(arrival, never()).arrive("collaboration", "existing1", space);
+    verify(arrival).arrive("collaboration", "copy1", space, origin());
+    verify(arrival, never()).arrive("collaboration", "existing1", space, origin());
     verify(copy).remove();
     verify(existing, never()).remove();
   }
@@ -538,7 +541,7 @@ public class WebDavServiceImplArrivalTest {
 
     assertEquals(HTTPStatus.INTERNAL_ERROR, copy(null).getStatus());
 
-    verify(arrival, never()).arrive(any(), any(), any());
+    verify(arrival, never()).arrive(any(), any(), any(), any());
     verify(copy, never()).remove();
     verify(other, never()).remove();
     verify(recorder, never()).record(any());
@@ -577,7 +580,7 @@ public class WebDavServiceImplArrivalTest {
 
     assertEquals(HTTPStatus.INTERNAL_ERROR, copy(null).getStatus());
 
-    verify(recorder).record(ArrivalFailureRecord.arrival("copy1", "collaboration", "/Groups/spaces/sales", "folder1", null));
+    verify(recorder).record(ArrivalFailureRecord.arrival("copy1", "collaboration", "/Groups/spaces/sales", "folder1", null, origin()));
   }
 
   /**
@@ -675,7 +678,7 @@ public class WebDavServiceImplArrivalTest {
                                            null);
 
     assertSame(refused, response);
-    verify(arrival, never()).arrive(any(), any(), any());
+    verify(arrival, never()).arrive(any(), any(), any(), any());
   }
 
   /**
@@ -702,7 +705,7 @@ public class WebDavServiceImplArrivalTest {
       when(arrival.getArrivalSpace(any(), any())).thenReturn(space);
       ArrivalOutcome complete = mock(ArrivalOutcome.class);
       when(complete.isComplete()).thenReturn(true);
-      when(arrival.arrive(any(), any(), any())).thenReturn(complete);
+      when(arrival.arrive(any(), any(), any(), any())).thenReturn(complete);
       int status = (Integer) refusal[2];
       doAnswer(invocation -> {
         otherChildren.add(concurrent);
@@ -720,7 +723,7 @@ public class WebDavServiceImplArrivalTest {
                                              null);
 
       assertEquals(status, response.getStatus());
-      verify(arrival, never()).arrive(any(), any(), any());
+      verify(arrival, never()).arrive(any(), any(), any(), any());
     }
   }
 
@@ -743,7 +746,7 @@ public class WebDavServiceImplArrivalTest {
     ArrivalOutcome outcome = mock(ArrivalOutcome.class);
     when(outcome.isComplete()).thenReturn(false);
     when(outcome.getFailedNodeIds()).thenReturn(List.of("added1"));
-    when(arrival.arrive("dms-system", "added1", space)).thenReturn(outcome);
+    when(arrival.arrive("dms-system", "added1", space, origin())).thenReturn(outcome);
     doAnswer(invocation -> {
       otherChildren.add(added);
       return Response.status(status).build();
@@ -761,7 +764,7 @@ public class WebDavServiceImplArrivalTest {
 
     assertEquals(status == HTTPStatus.CREATED || status == HTTPStatus.NO_CONTENT ? HTTPStatus.INTERNAL_ERROR : status,
                  response.getStatus());
-    verify(arrival).arrive("dms-system", "added1", space);
+    verify(arrival).arrive("dms-system", "added1", space, origin());
     verify(added, never()).remove();
   }
 
@@ -827,11 +830,19 @@ public class WebDavServiceImplArrivalTest {
     return copy;
   }
 
+  /**
+   * @return the origin of the request's arrival: its user, the source's
+   *         workspace and path
+   */
+  private ArrivalOrigin origin() {
+    return ArrivalOrigin.of(actor, "collaboration", SOURCE_PATH);
+  }
+
   private void failArrival() {
     ArrivalOutcome outcome = mock(ArrivalOutcome.class);
     when(outcome.isComplete()).thenReturn(false);
     when(outcome.getFailedNodeIds()).thenReturn(List.of("child1"));
-    when(arrival.arrive("collaboration", "copy1", space)).thenReturn(outcome);
+    when(arrival.arrive("collaboration", "copy1", space, origin())).thenReturn(outcome);
   }
 
   private static ExtendedNode named(String name, ExtendedNode node) throws Exception {
