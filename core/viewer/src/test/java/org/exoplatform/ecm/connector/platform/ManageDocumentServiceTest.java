@@ -1,5 +1,6 @@
 package org.exoplatform.ecm.connector.platform;
 
+import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.container.xml.ValueParam;
 import org.exoplatform.services.cms.clouddrives.CloudDriveService;
@@ -11,6 +12,18 @@ import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.rest.impl.ApplicationContextImpl;
+import org.exoplatform.services.rest.impl.ContainerRequest;
+import org.exoplatform.services.rest.impl.ContainerResponse;
+import org.exoplatform.services.rest.impl.EnvironmentContext;
+import org.exoplatform.services.rest.impl.InputHeadersMap;
+import org.exoplatform.services.rest.impl.MultivaluedMapImpl;
+import org.exoplatform.services.rest.impl.ProviderBinder;
+import org.exoplatform.services.rest.impl.ProvidersRegistry;
+import org.exoplatform.services.rest.impl.RequestDispatcher;
+import org.exoplatform.services.rest.impl.RequestHandlerImpl;
+import org.exoplatform.services.rest.impl.ResourceBinder;
+import org.exoplatform.services.rest.tools.DummyContainerResponseWriter;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
@@ -39,9 +52,12 @@ import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.jcr.Workspace;
 import javax.jcr.nodetype.NodeType;
+import javax.ws.rs.core.MediaType;
+import javax.ws.rs.core.MultivaluedMap;
 import javax.ws.rs.core.Response;
 import javax.xml.transform.dom.DOMSource;
 
+import java.net.URI;
 import java.util.Arrays;
 
 import static org.junit.Assert.*;
@@ -169,10 +185,113 @@ public class ManageDocumentServiceTest {
     when(session.getItem("personalDrivePath")).thenReturn(driveNode);
     when(driveNode.addNode("folder", NodetypeConstant.NT_FOLDER)).thenThrow(new AccessDeniedException("user cannot add"));
 
-    Response response = manageDocumentService.createFolder(".spaces.space_one", "collaboration", "", "folder", NodetypeConstant.NT_FOLDER, true);
+    Response response = manageDocumentService.createFolder(MediaType.APPLICATION_JSON, ".spaces.space_one", "collaboration", "", "folder", NodetypeConstant.NT_FOLDER, true);
 
     assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
     verifyNoInteractions(systemSession);
+  }
+
+  /**
+   * The write is served by a POST that declares a JSON body only, through the
+   * REST engine that routes the request: a GET is a 405 and creates nothing.
+   */
+  @Test
+  public void createFolderRefusesAGetAndCreatesNothing() throws Exception {
+    Node driveNode = mock(Node.class);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(driveNode);
+
+    ContainerResponse response = dispatch("GET", null);
+
+    assertEquals(405, response.getStatus());
+    verify(driveNode, never()).addNode(anyString(), anyString());
+  }
+
+  /**
+   * A POST whose Content-Type is not JSON answers 415 and creates nothing.
+   */
+  @Test
+  public void createFolderRefusesAPostThatIsNotJsonAndCreatesNothing() throws Exception {
+    Node driveNode = mock(Node.class);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(driveNode);
+
+    for (String contentType : new String[] { "application/x-www-form-urlencoded", "multipart/form-data; boundary=x",
+        "text/plain" }) {
+      ContainerResponse response = dispatch("POST", contentType);
+
+      assertEquals(contentType, Response.Status.UNSUPPORTED_MEDIA_TYPE.getStatusCode(), response.getStatus());
+    }
+    verify(driveNode, never()).addNode(anyString(), anyString());
+  }
+
+  /**
+   * The REST engine routes a request that declares no content type to the
+   * method whatever it consumes, so the method refuses it itself.
+   */
+  @Test
+  public void createFolderRefusesAPostWithNoContentTypeAndCreatesNothing() throws Exception {
+    Node driveNode = mock(Node.class);
+    lenient().when(session.getItem("personalDrivePath")).thenReturn(driveNode);
+
+    ContainerResponse response = dispatch("POST", null);
+
+    assertEquals(Response.Status.UNSUPPORTED_MEDIA_TYPE.getStatusCode(), response.getStatus());
+    verify(driveNode, never()).addNode(anyString(), anyString());
+  }
+
+  @Test
+  public void createFolderCreatesTheFolderForAJsonPost() throws Exception {
+    Workspace workspace = mock(Workspace.class);
+    lenient().when(workspace.getName()).thenReturn("collaboration");
+    lenient().when(session.getWorkspace()).thenReturn(workspace);
+    Node driveNode = mockFolder("/drive", "drive");
+    Node created = mockFolder("/drive/folder", "folder");
+    when(session.getItem("personalDrivePath")).thenReturn(driveNode);
+    // the folder is missing for the creation, then found by the response that reads its title path
+    when(driveNode.hasNode("folder")).thenReturn(false, true);
+    when(driveNode.getNode("folder")).thenReturn(created);
+    when(driveNode.addNode("folder", NodetypeConstant.NT_FOLDER)).thenReturn(created);
+    UTILS.when(() -> Utils.getTitle(any(Node.class))).thenReturn("folder");
+
+    ContainerResponse response = dispatch("POST", "application/json");
+
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    verify(driveNode).addNode("folder", NodetypeConstant.NT_FOLDER);
+    verify(driveNode).save();
+    org.w3c.dom.Document xml = (org.w3c.dom.Document) ((DOMSource) response.getEntity()).getNode();
+    assertEquals("folder", ((org.w3c.dom.Element) xml.getElementsByTagName("Folder").item(0)).getAttribute("name"));
+  }
+
+  /**
+   * Routes the request to the resource the way the REST engine does for a
+   * deployed one, with the {@link #manageDocumentService} of the test bound as
+   * the resource.
+   */
+  private ContainerResponse dispatch(String method, String contentType) throws Exception {
+    ProviderBinder previousProviders = ProviderBinder.getInstance();
+    ProviderBinder.setInstance(new ProviderBinder());
+    try {
+      ResourceBinder binder = new ResourceBinder(mock(ExoContainerContext.class));
+      binder.addResource(manageDocumentService, null);
+      RequestHandlerImpl requestHandler = new RequestHandlerImpl(new RequestDispatcher(binder, new ProvidersRegistry()), null);
+      MultivaluedMap<String, String> headers = new MultivaluedMapImpl();
+      if (contentType != null) {
+        headers.add("Content-Type", contentType);
+      }
+      ContainerRequest request = new ContainerRequest(method,
+                                                      new URI("/managedocument/createFolder?driveName=.spaces.space_one"
+                                                          + "&workspaceName=collaboration&currentFolder=&folderName=folder"),
+                                                      new URI(""),
+                                                      null,
+                                                      new InputHeadersMap(headers));
+      ContainerResponse response = new ContainerResponse(new DummyContainerResponseWriter());
+      EnvironmentContext.setCurrent(new EnvironmentContext());
+      requestHandler.handleRequest(request, response);
+      return response;
+    } finally {
+      EnvironmentContext.setCurrent(null);
+      ApplicationContextImpl.setCurrent(null);
+      ProviderBinder.setInstance(previousProviders);
+    }
   }
 
   @Test
@@ -209,7 +328,8 @@ public class ManageDocumentServiceTest {
     when(spaceRoot.hasNode("x")).thenReturn(true);
     when(spaceRoot.getNode("x")).thenReturn(outside);
 
-    Response response = manageDocumentService.createFolder(".spaces.space_one",
+    Response response = manageDocumentService.createFolder(MediaType.APPLICATION_JSON,
+                                                           ".spaces.space_one",
                                                            "collaboration",
                                                            "DRIVE_ROOT_NODE/x/new",
                                                            "folder",
@@ -315,7 +435,8 @@ public class ManageDocumentServiceTest {
     lenient().when(session.getItem("personalDrivePath")).thenReturn(mock(Node.class));
     when(spaceRoot.addNode("missing", NodetypeConstant.NT_FOLDER)).thenThrow(new AccessDeniedException("user cannot add"));
 
-    Response response = manageDocumentService.createFolder(".spaces.space_one",
+    Response response = manageDocumentService.createFolder(MediaType.APPLICATION_JSON,
+                                                           ".spaces.space_one",
                                                            "collaboration",
                                                            "DRIVE_ROOT_NODE/missing",
                                                            "folder",

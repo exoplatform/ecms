@@ -32,14 +32,17 @@ import javax.jcr.NodeIterator;
 import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
+import javax.ws.rs.Consumes;
 import javax.ws.rs.DefaultValue;
 import javax.ws.rs.GET;
+import javax.ws.rs.HeaderParam;
 import javax.ws.rs.POST;
 import javax.ws.rs.Path;
 import javax.ws.rs.Produces;
 import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.CacheControl;
 import javax.ws.rs.core.Context;
+import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.Status;
@@ -81,6 +84,7 @@ import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 import org.exoplatform.wcm.connector.FileUploadHandler;
+import org.exoplatform.wcm.connector.RequestContentType;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -316,6 +320,7 @@ public class ManageDocumentService implements ResourceContainer {
   /**
    * Creates a new folder and returns its information.
    *
+   * @param contentType The content type of the request, which must be JSON.
    * @param driveName The drive name.
    * @param workspaceName The workspace name.
    * @param currentFolder The path to the folder where a child folder is added.
@@ -325,15 +330,24 @@ public class ManageDocumentService implements ResourceContainer {
    * @return {@link Document} which contains the created folder.
    * @anchor ManageDocumentService.createFolder
    */
-  @GET
+  @POST
   @Path("/createFolder/")
+  @Consumes(MediaType.APPLICATION_JSON)
   @RolesAllowed("users")
-  public Response createFolder(@QueryParam("driveName") String driveName,
+  public Response createFolder(@HeaderParam(HttpHeaders.CONTENT_TYPE) String contentType,
+                               @QueryParam("driveName") String driveName,
                                @QueryParam("workspaceName") String workspaceName,
                                @QueryParam("currentFolder") String currentFolder,
                                @QueryParam("folderName") String folderName,
                                @QueryParam("folderNodeType") @DefaultValue("nt:folder") String folderNodeType,
                                @QueryParam("isSystem") @DefaultValue("false") boolean isSystem) {
+    if (!RequestContentType.isJson(contentType)) {
+      return Response.status(Status.UNSUPPORTED_MEDIA_TYPE)
+                     .entity("The Content-Type of the request must be application/json")
+                     .type(MediaType.TEXT_PLAIN)
+                     .cacheControl(cc)
+                     .build();
+    }
     try {
       Node node = getNode(driveName, workspaceName, currentFolder);
       // The name automatically determined from the title according to the current algorithm.

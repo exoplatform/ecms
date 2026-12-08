@@ -29,11 +29,16 @@ import javax.jcr.Property;
 import javax.jcr.PropertyIterator;
 import javax.jcr.Session;
 import javax.jcr.lock.LockException;
+import javax.ws.rs.Consumes;
 import javax.ws.rs.GET;
+import javax.ws.rs.HeaderParam;
+import javax.ws.rs.POST;
 import javax.ws.rs.Path;
 import javax.ws.rs.QueryParam;
+import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.Response.Status;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -50,6 +55,7 @@ import org.exoplatform.services.log.Log;
 import org.exoplatform.services.rest.resource.ResourceContainer;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
+import org.exoplatform.wcm.connector.RequestContentType;
 
 /**
  * The RenameConnector aims to enhance the use of the _rename_ action on the Sites Explorer.
@@ -92,18 +98,27 @@ public class RenameConnector implements ResourceContainer {
   /**
    * Calls RenameConnector REST service to execute the "_rename_" process.
    *
+   * @param contentType The content type of the request, which must be JSON.
    * @param oldPath The old path of the renamed node with syntax: [workspace:node path]
    * @param newTitle The new title of the node.
-   * @return Httpstatus 400 if renaming fails, otherwise the UUID of the renamed node is returned.
+   * @return Httpstatus 415 if the request is not JSON, 400 if renaming fails, otherwise the UUID of the renamed node is returned.
    * @throws Exception The exception
    *
    * @anchor RenameConnector.rename
    */
-  @GET
+  @POST
   @Path("/rename/")
+  @Consumes(MediaType.APPLICATION_JSON)
   @RolesAllowed("users")
-  public Response rename(@QueryParam("oldPath") String oldPath,
+  public Response rename(@HeaderParam(HttpHeaders.CONTENT_TYPE) String contentType,
+                         @QueryParam("oldPath") String oldPath,
                          @QueryParam("newTitle") String newTitle) throws Exception {
+    if (!RequestContentType.isJson(contentType)) {
+      return Response.status(Status.UNSUPPORTED_MEDIA_TYPE)
+                     .entity("The Content-Type of the request must be application/json")
+                     .type(MediaType.TEXT_PLAIN)
+                     .build();
+    }
     try {
       // Check and escape newTitle
       if (StringUtils.isBlank(newTitle)) {
