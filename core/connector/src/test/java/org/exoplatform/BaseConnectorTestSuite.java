@@ -25,7 +25,9 @@ import org.junit.runners.Suite.SuiteClasses;
 import org.exoplatform.commons.testing.BaseExoContainerTestSuite;
 import org.exoplatform.commons.testing.ConfigTestCase;
 import org.exoplatform.wcm.connector.FileUploadHandlerTest;
+import org.exoplatform.wcm.connector.RequestContentTypeTest;
 import org.exoplatform.wcm.connector.collaboration.DocumentEditorsRESTServiceTest;
+import org.exoplatform.wcm.connector.collaboration.RenameConnectorTest;
 import org.exoplatform.wcm.connector.collaboration.TestOpenInOfficeConnector;
 import org.exoplatform.wcm.connector.collaboration.cometd.CometdDocumentsServiceTest;
 import org.exoplatform.wcm.connector.viewer.PDFViewerRESTServiceTest;
@@ -42,6 +44,8 @@ import org.exoplatform.wcm.connector.viewer.PDFViewerRESTServiceTest;
   CometdDocumentsServiceTest.class,
   PDFViewerRESTServiceTest.class,
   FileUploadHandlerTest.class,
+  RequestContentTypeTest.class,
+  RenameConnectorTest.class,
 })
 @ConfigTestCase(BaseConnectorTestCase.class)
 public class BaseConnectorTestSuite extends BaseExoContainerTestSuite {
