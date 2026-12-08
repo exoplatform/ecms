@@ -17,8 +17,12 @@
 */
 package org.exoplatform.services.cms.documents.security;
 
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -42,9 +46,11 @@ import org.slf4j.LoggerFactory;
 
 import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.security.Authenticator;
@@ -347,6 +353,33 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     assertEquals(list("john", ALL, "james", List.of("read")), accessList(DESTINATION + "/folder/failing"));
     assertEquals(accessList(DESTINATION), accessList(DESTINATION + "/folder/other"));
     verify(recorder).record(ArrivalFailureRecord.arrival(failingId, COLLABORATION_WS, DRIVE, destinationId, null, bySystem("folder/failing")));
+  }
+
+  /**
+   * A node below the arriving one that the repository fails to find by its id
+   * at its turn, by an error other than its absence, is left as it is and
+   * recorded with the arrival's user and no path: its own source path was
+   * never read, so the retry counts that user's ownership for nothing, never
+   * at the arriving node's source path, where this node did not come from.
+   * Mutant: the record keeps the arrival's path.
+   */
+  public void testANodeWhosePathIsNotReadIsRecordedWithNoPath() throws Exception {
+    String folderId = created("john", SOURCE + "/folder", list("john", ALL));
+    String failingId = created("john", SOURCE + "/folder/failing", list("john", ALL, "james", List.of("read")));
+    moveIntoDestination("folder");
+    String destinationId = ((ExtendedNode) session.getItem(DESTINATION)).getIdentifier();
+    DocumentArrival arrival = new DocumentArrival(guard, recorder, failingToFind(failingId), spaceService, authenticator);
+
+    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space, bySystem("folder"));
+
+    assertEquals(List.of(failingId), outcome.getFailedNodeIds());
+    assertEquals(list("john", ALL, "james", List.of("read")), accessList(DESTINATION + "/folder/failing"));
+    verify(recorder).record(ArrivalFailureRecord.arrival(failingId,
+                                                         COLLABORATION_WS,
+                                                         DRIVE,
+                                                         destinationId,
+                                                         null,
+                                                         bySystem("folder").at(null)));
   }
 
   /**
@@ -1047,6 +1080,25 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
 
   private DocumentArrival newArrival() {
     return new DocumentArrival(guard, recorder, repositoryService, spaceService, authenticator);
+  }
+
+  /**
+   * @return a repository service whose system sessions are the repository's
+   *         own, but for a lookup of the given node by its id, which fails
+   *         with a repository error
+   */
+  private RepositoryService failingToFind(String nodeId) throws RepositoryException {
+    ManageableRepository repository = repositoryService.getCurrentRepository();
+    ManageableRepository failing = mock(ManageableRepository.class, delegatesTo(repository));
+    doAnswer(invocation -> {
+      Session system = repository.getSystemSession(invocation.getArgument(0));
+      ExtendedSession failingSession = mock(ExtendedSession.class, delegatesTo(system));
+      doThrow(new RepositoryException("read failure")).when(failingSession).getNodeByIdentifier(nodeId);
+      return failingSession;
+    }).when(failing).getSystemSession(anyString());
+    RepositoryService service = mock(RepositoryService.class, delegatesTo(repositoryService));
+    doReturn(failing).when(service).getCurrentRepository();
+    return service;
   }
 
   /**
