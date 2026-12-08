@@ -332,14 +332,6 @@ public class WebDavServiceImplArrivalTest {
   }
 
   /**
-   * A copy whose request carries no conversation state, an authenticated
-   * user whose identity could not be built, which only the anonymous legacy
-   * WebDAV feature lets through, arrives for no identified user, who reads
-   * none of its nodes: it counts as anonymous, and it names no identity
-   * either. Mutant: both undone, no state read as the platform, which reads
-   * them all.
-   */
-  /**
    * An anonymous copy, which the request's filter gives the anonymous
    * identity and only the anonymous legacy WebDAV feature lets through,
    * arrives for no identified user too. Mutant: the anonymous identity passed
@@ -358,6 +350,14 @@ public class WebDavServiceImplArrivalTest {
     verify(arrival).arrive("collaboration", "copy1", space, ArrivalOrigin.of(null, "collaboration", SOURCE_PATH));
   }
 
+  /**
+   * A copy whose request carries no conversation state, an authenticated
+   * user whose identity could not be built, which only the anonymous legacy
+   * WebDAV feature lets through, arrives for no identified user, who reads
+   * none of its nodes: it counts as anonymous, and it names no identity
+   * either. Mutant: both undone, no state read as the platform, which reads
+   * them all.
+   */
   @Test
   public void testACopyWithNoUserArrivesForNoIdentifiedUser() throws Exception {
     copyArrivingInTheSpace();
