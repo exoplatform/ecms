@@ -1769,7 +1769,8 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       return response;
     }
     DocumentArrival arrival = getDocumentArrival();
-    ArrivalOrigin origin = ArrivalOrigin.of(getCurrentIdentity(), sourceWorkspace, sourcePath);
+    // an anonymous request, which only the anonymous legacy WebDAV feature lets through, is no identified user
+    ArrivalOrigin origin = ArrivalOrigin.of(isAnonymousUser() ? null : getCurrentIdentity(), sourceWorkspace, sourcePath);
     String copyId = null;
     String folderId = null;
     Space space;

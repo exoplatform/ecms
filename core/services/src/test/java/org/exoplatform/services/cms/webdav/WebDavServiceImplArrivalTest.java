@@ -74,6 +74,7 @@ import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.social.core.space.model.Space;
 
 import ch.qos.logback.classic.Level;
@@ -331,11 +332,31 @@ public class WebDavServiceImplArrivalTest {
   }
 
   /**
-   * A copy made with no user on the request, which the anonymous legacy
+   * A copy whose request carries no conversation state, an authenticated
+   * user whose identity could not be built, which only the anonymous legacy
    * WebDAV feature lets through, arrives for no identified user, who reads
-   * none of its nodes. Mutant: no user read as the platform, which reads them
-   * all.
+   * none of its nodes. Mutant: no state read as the platform, which reads
+   * them all.
    */
+  /**
+   * An anonymous copy, which the request's filter gives the anonymous
+   * identity and only the anonymous legacy WebDAV feature lets through,
+   * arrives for no identified user too. Mutant: the anonymous identity passed
+   * on, which reads every node open to any user.
+   */
+  @Test
+  public void testAnAnonymousCopyArrivesForNoIdentifiedUser() throws Exception {
+    copyArrivingInTheSpace();
+    ConversationState.setCurrent(new ConversationState(new Identity(IdentityConstants.ANONIM)));
+    ArrivalOutcome outcome = mock(ArrivalOutcome.class);
+    when(outcome.isComplete()).thenReturn(true);
+    when(arrival.arrive(eq("collaboration"), eq("copy1"), eq(space), any())).thenReturn(outcome);
+
+    assertEquals(HTTPStatus.CREATED, copy(null).getStatus());
+
+    verify(arrival).arrive("collaboration", "copy1", space, ArrivalOrigin.of(null, "collaboration", SOURCE_PATH));
+  }
+
   @Test
   public void testACopyWithNoUserArrivesForNoIdentifiedUser() throws Exception {
     copyArrivingInTheSpace();
@@ -484,7 +505,7 @@ public class WebDavServiceImplArrivalTest {
     when(arrival.getArrivalSpace(eq(sourcePath), any())).thenReturn(space);
     ArrivalOutcome outcome = mock(ArrivalOutcome.class);
     when(outcome.isComplete()).thenReturn(true);
-    when(arrival.arrive("collaboration", "copy1", space, ArrivalOrigin.of(actor, "collaboration", sourcePath))).thenReturn(outcome);
+    when(arrival.arrive(eq("collaboration"), eq("copy1"), eq(space), any())).thenReturn(outcome);
 
     Response response = webDavService.copy("repository",
                                            "collaboration" + sourcePath,
