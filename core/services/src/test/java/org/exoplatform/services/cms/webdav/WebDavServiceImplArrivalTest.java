@@ -335,7 +335,8 @@ public class WebDavServiceImplArrivalTest {
    * A copy whose request carries no conversation state, an authenticated
    * user whose identity could not be built, which only the anonymous legacy
    * WebDAV feature lets through, arrives for no identified user, who reads
-   * none of its nodes. Mutant: no state read as the platform, which reads
+   * none of its nodes: it counts as anonymous, and it names no identity
+   * either. Mutant: both undone, no state read as the platform, which reads
    * them all.
    */
   /**
