@@ -1722,7 +1722,8 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * Runs the arrival on a copy that lands in a space's drive from outside it,
    * for the user making the request: a node of the copy takes the space's
    * entries only when that user could read it at its source, and keeps its
-   * own list without its owner's entries otherwise. When the arrival fails
+   * own list without its owner's entries otherwise, the administrators' entry
+   * alone standing in when nothing else is left. When the arrival fails
    * on any node, the request fails: a copy made onto a free name is deleted,
    * through a system session; one made over an existing file, which the
    * Overwrite step already removed for good, is kept, its failed nodes logged

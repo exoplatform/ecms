@@ -63,7 +63,8 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * else; then each of those nodes takes the entries of the folder the arrival
  * lands in, merged identity by identity, when the user who copied or moved it
  * could read it where it came from: a node that user could not read keeps its
- * own list, without its owner's entries. The removal reads only a node's own
+ * own list, without its owner's entries, and takes nothing, its list becoming
+ * the administrators' entry alone, every right, when nothing else is left. The removal reads only a node's own
  * list and its parent's, so its outcome does not depend on the order in which
  * the nodes are reached; the folder lies outside the arriving subtree. The
  * same rules apply node by node through {@link #handleNode}, which a restore
@@ -158,7 +159,8 @@ public class DocumentArrival {
    * stands, which a copy and a move keep, read through that workspace's access
    * manager, the user's ownership counting only for an exo:owneable node,
    * whose owner a copy keeps; a node they could not read loses its owner's
-   * entries alone, and is logged. Each removal commits on its own and is
+   * entries and takes nothing, its list becoming the administrators' entry
+   * alone, every right, when nothing else is left, and is logged. Each removal commits on its own and is
    * logged. A node whose read or write fails keeps its list, logged at ERROR
    * and recorded for the retry, and the walk goes on; a document kept checked
    * in is checked out before its write, and that checkout commits on its own.
