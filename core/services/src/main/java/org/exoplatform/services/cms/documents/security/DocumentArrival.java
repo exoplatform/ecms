@@ -213,7 +213,7 @@ public class DocumentArrival {
       systemProvider.close();
     }
     for (String id : selection) {
-      handle(workspace, id, arrivingPath, folderId, folderEntries, space, drive, origin, outcome);
+      handle(workspace, id, nodeId, arrivingPath, folderId, folderEntries, space, drive, origin, outcome);
     }
     return outcome;
   }
@@ -430,6 +430,7 @@ public class DocumentArrival {
 
   private void handle(String workspace,
                       String id,
+                      String arrivingId,
                       String arrivingPath,
                       String folderId,
                       Map<String, List<String>> folderEntries,
@@ -439,7 +440,8 @@ public class DocumentArrival {
                       ArrivalOutcome outcome) {
     SessionProvider systemProvider = SessionProvider.createSystemProvider();
     Map<String, List<String>> current = null;
-    ArrivalOrigin nodeOrigin = null;
+    // the arriving node came from the origin's own path, known before its read
+    ArrivalOrigin nodeOrigin = id.equals(arrivingId) ? origin : null;
     try {
       ExtendedSession session = (ExtendedSession) systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
       ExtendedNode node;
@@ -694,7 +696,8 @@ public class DocumentArrival {
 
   /**
    * @return the origin a failure record names: the node's own, the arrival's
-   *         with no path when the node's path was not read
+   *         with no path for a node below the arriving one whose path was not
+   *         read
    */
   private static ArrivalOrigin recorded(ArrivalOrigin origin, ArrivalOrigin nodeOrigin) {
     return nodeOrigin == null ? origin.at(null) : nodeOrigin;

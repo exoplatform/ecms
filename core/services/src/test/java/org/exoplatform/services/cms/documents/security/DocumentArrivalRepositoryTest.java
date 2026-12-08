@@ -36,6 +36,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import javax.jcr.Node;
@@ -368,7 +369,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     String failingId = created("john", SOURCE + "/folder/failing", list("john", ALL, "james", List.of("read")));
     moveIntoDestination("folder");
     String destinationId = ((ExtendedNode) session.getItem(DESTINATION)).getIdentifier();
-    DocumentArrival arrival = new DocumentArrival(guard, recorder, failingToFind(failingId), spaceService, authenticator);
+    DocumentArrival arrival = new DocumentArrival(guard, recorder, failingToFind(failingId, 1), spaceService, authenticator);
 
     ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space, bySystem("folder"));
 
@@ -380,6 +381,26 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
                                                          destinationId,
                                                          null,
                                                          bySystem("folder").at(null)));
+  }
+
+  /**
+   * The arriving node, read by the arrival through its first system session,
+   * whose read then fails at its own turn, is left as it is and recorded with
+   * the arrival's origin, its path included: that path is the node's own,
+   * known without reading it, so the retry counts its user's ownership there.
+   * Mutant: the arriving node recorded with no path, as a node below it.
+   */
+  public void testTheArrivingNodeWhoseReadFailsAtItsTurnIsRecordedWithItsPath() throws Exception {
+    String folderId = created("john", SOURCE + "/folder", list("john", ALL, "james", List.of("read")));
+    moveIntoDestination("folder");
+    String destinationId = ((ExtendedNode) session.getItem(DESTINATION)).getIdentifier();
+    DocumentArrival arrival = new DocumentArrival(guard, recorder, failingToFind(folderId, 2), spaceService, authenticator);
+
+    ArrivalOutcome outcome = arrival.arrive(COLLABORATION_WS, folderId, space, bySystem("folder"));
+
+    assertEquals(List.of(folderId), outcome.getFailedNodeIds());
+    assertEquals(list("john", ALL, "james", List.of("read")), accessList(DESTINATION + "/folder"));
+    verify(recorder).record(ArrivalFailureRecord.arrival(folderId, COLLABORATION_WS, DRIVE, destinationId, null, bySystem("folder")));
   }
 
   /**
@@ -1083,15 +1104,22 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
   }
 
   /**
+   * @param nodeId the node whose lookup by its id fails
+   * @param fromSession the first system session in which it fails, counted
+   *          from 1 in the order the sessions are opened
    * @return a repository service whose system sessions are the repository's
    *         own, but for a lookup of the given node by its id, which fails
-   *         with a repository error
+   *         with a repository error from the given session on
    */
-  private RepositoryService failingToFind(String nodeId) throws RepositoryException {
+  private RepositoryService failingToFind(String nodeId, int fromSession) throws RepositoryException {
     ManageableRepository repository = repositoryService.getCurrentRepository();
     ManageableRepository failing = mock(ManageableRepository.class, delegatesTo(repository));
+    AtomicInteger opened = new AtomicInteger();
     doAnswer(invocation -> {
       Session system = repository.getSystemSession(invocation.getArgument(0));
+      if (opened.incrementAndGet() < fromSession) {
+        return system;
+      }
       ExtendedSession failingSession = mock(ExtendedSession.class, delegatesTo(system));
       doThrow(new RepositoryException("read failure")).when(failingSession).getNodeByIdentifier(nodeId);
       return failingSession;

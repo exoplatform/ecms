@@ -60,8 +60,9 @@ import java.util.Map;
  *          null when the arrival named none, the retry then reading the
  *          node's own workspace
  * @param sourcePath for an arrival, the path the node itself came from; null
- *          when the node's path could not be read or the arrival named none,
- *          the user's ownership then counting for nothing at the retry
+ *          when the path of a node below the arriving one could not be read
+ *          or the arrival named none, the user's ownership then counting for
+ *          nothing at the retry
  */
 public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String nodeId,
