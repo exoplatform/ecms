@@ -183,24 +183,6 @@ public class DocumentArrival {
     return run(workspace, nodeId, space, Objects.requireNonNull(origin, "origin"));
   }
 
-  /**
-   * Runs the arrival as {@link #arrive(String, String, Space, ArrivalOrigin)}
-   * does, every node taking the folder's entries whoever brought it.
-   *
-   * @param workspace the node's workspace
-   * @param nodeId the arriving node's id
-   * @param space the space it arrives in
-   * @return what the arrival did
-   * @deprecated the arrival reads who brought the node: use
-   *             {@link #arrive(String, String, Space, ArrivalOrigin)}; since
-   *             7.3.0, kept until documents and processes pass an origin, for
-   *             removal in this eXip
-   */
-  @Deprecated(since = "7.3.0", forRemoval = true)
-  public ArrivalOutcome arrive(String workspace, String nodeId, Space space) {
-    return run(workspace, nodeId, space, null);
-  }
-
   private ArrivalOutcome run(String workspace, String nodeId, Space space, ArrivalOrigin origin) {
     ArrivalOutcome outcome = new ArrivalOutcome();
     String drive = guard.getDriveRoot(space);
@@ -224,7 +206,7 @@ public class DocumentArrival {
       return outcome;
     } catch (Exception e) {
       LOG.error("Arrival of node {} in space {} failed before any node was handled", nodeId, space.getSpaceId(), e);
-      recorder.record(ArrivalFailureRecord.arrival(nodeId, workspace, drive, folderId, null, recorded(origin, origin)));
+      recorder.record(ArrivalFailureRecord.arrival(nodeId, workspace, drive, folderId, null, origin));
       outcome.addFailure(nodeId);
       return outcome;
     } finally {
@@ -472,8 +454,7 @@ public class DocumentArrival {
           LOG.debug("Node {} left the arriving node's path before its turn and is skipped", id);
           return;
         }
-        nodeOrigin = origin == null || origin.path() == null ? origin
-                                                              : origin.at(origin.path() + path.substring(arrivingPath.length()));
+        nodeOrigin = origin.path() == null ? origin : origin.at(origin.path() + path.substring(arrivingPath.length()));
         current = guard.getAccessList(node);
         if (current == null) {
           LOG.debug("Node {} no longer carries an access list of its own and is skipped", id);
@@ -713,13 +694,9 @@ public class DocumentArrival {
 
   /**
    * @return the origin a failure record names: the node's own, the arrival's
-   *         with no path when the node's path was not read, none for an
-   *         arrival run without one
+   *         with no path when the node's path was not read
    */
   private static ArrivalOrigin recorded(ArrivalOrigin origin, ArrivalOrigin nodeOrigin) {
-    if (origin == null) {
-      return ArrivalOrigin.of(null, null, null);
-    }
     return nodeOrigin == null ? origin.at(null) : nodeOrigin;
   }
 

@@ -110,28 +110,6 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
   /**
    * @param nodeId the node's id
    * @param workspace the node's workspace
-   * @param drive the path of the destination folder's drive
-   * @param destinationFolderId the folder whose entries the node takes
-   * @param accessList the node's list as the arrival left it, null in the
-   *          cases the record's own accessList names
-   * @return the record of a failed arrival that names no origin
-   * @deprecated the record names the arrival's origin: use
-   *             {@link #arrival(String, String, String, String, Map, ArrivalOrigin)};
-   *             since 7.3.0, kept until documents and processes pass an
-   *             origin, for removal in this eXip
-   */
-  @Deprecated(since = "7.3.0", forRemoval = true)
-  public static ArrivalFailureRecord arrival(String nodeId,
-                                             String workspace,
-                                             String drive,
-                                             String destinationFolderId,
-                                             Map<String, List<String>> accessList) {
-    return arrival(nodeId, workspace, drive, destinationFolderId, accessList, ArrivalOrigin.of(null, null, null));
-  }
-
-  /**
-   * @param nodeId the node's id
-   * @param workspace the node's workspace
    * @param drive the path of the drive of the space the restore brought the
    *          node back to
    * @param accessList the node's list as it came back, null when its read
