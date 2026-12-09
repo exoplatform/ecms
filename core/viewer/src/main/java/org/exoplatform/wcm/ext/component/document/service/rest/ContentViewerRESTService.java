@@ -23,6 +23,7 @@ import java.util.Locale;
 import javax.jcr.AccessDeniedException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
+import javax.jcr.RepositoryException;
 import javax.ws.rs.GET;
 import javax.ws.rs.Path;
 import javax.ws.rs.PathParam;
@@ -44,6 +45,7 @@ import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.rest.resource.ResourceContainer;
@@ -102,12 +104,14 @@ public class ContentViewerRESTService implements ResourceContainer {
       ManageableRepository repository = repositoryService.getCurrentRepository();
       ExtendedSession session = (ExtendedSession) sessionProvider.getSession(workspaceName, repository);
       Node contentNode = session.getNodeByIdentifier(uuid);
+      refuseNodeInTheTrash(contentNode, conversationState, uuid);
 
       if(contentNode != null && contentNode.isNodeType(NodetypeConstant.EXO_SYMLINK)) {
         // The target is read through the same session provider, as the caller
         String targetWorkspace = contentNode.getProperty(NodetypeConstant.EXO_WORKSPACE).getString();
         String targetUuid = contentNode.getProperty(NodetypeConstant.EXO_UUID).getString();
         contentNode = sessionProvider.getSession(targetWorkspace, repository).getNodeByUUID(targetUuid);
+        refuseNodeInTheTrash(contentNode, conversationState, uuid);
       }
 
       StringWriter writer = new StringWriter();
@@ -144,6 +148,27 @@ public class ContentViewerRESTService implements ResourceContainer {
     }
 
     return Response.ok(content).cacheControl(noStore()).build();
+  }
+
+  /**
+   * A node in the trash is answered as one the caller cannot read, but to a
+   * platform administrator, and so is a node that can't be tested.
+   */
+  private static void refuseNodeInTheTrash(Node node,
+                                           ConversationState conversationState,
+                                           String uuid) throws ItemNotFoundException {
+    if (node == null) {
+      return;
+    }
+    boolean hidden;
+    try {
+      hidden = Utils.isHiddenInTrash(node, conversationState.getIdentity());
+    } catch (RepositoryException e) {
+      throw new ItemNotFoundException(uuid, e);
+    }
+    if (hidden) {
+      throw new ItemNotFoundException(uuid);
+    }
   }
 
   private static CacheControl noStore() {

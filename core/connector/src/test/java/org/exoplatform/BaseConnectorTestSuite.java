@@ -28,6 +28,9 @@ import org.exoplatform.wcm.connector.FileUploadHandlerTest;
 import org.exoplatform.wcm.connector.RequestContentTypeTest;
 import org.exoplatform.wcm.connector.collaboration.DocumentEditorsRESTServiceTest;
 import org.exoplatform.wcm.connector.collaboration.RenameConnectorTest;
+import org.exoplatform.wcm.connector.collaboration.DownloadConnectorTest;
+import org.exoplatform.wcm.connector.collaboration.RESTImagesRendererServiceTest;
+import org.exoplatform.wcm.connector.collaboration.ThumbnailRESTServiceTest;
 import org.exoplatform.wcm.connector.collaboration.TestOpenInOfficeConnector;
 import org.exoplatform.wcm.connector.collaboration.DownloadConnectorCacheControlTest;
 import org.exoplatform.wcm.connector.collaboration.RESTImagesRendererServiceCacheControlTest;
@@ -49,6 +52,9 @@ import org.exoplatform.wcm.connector.viewer.PDFViewerRESTServiceTest;
   ThumbnailRESTServiceCacheControlTest.class,
   CometdDocumentsServiceTest.class,
   PDFViewerRESTServiceTest.class,
+  RESTImagesRendererServiceTest.class,
+  ThumbnailRESTServiceTest.class,
+  DownloadConnectorTest.class,
   FileUploadHandlerTest.class,
   RequestContentTypeTest.class,
   RenameConnectorTest.class,

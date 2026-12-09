@@ -87,8 +87,18 @@ public class FileIndexerAction implements AdvancedAction {
         break;
       case ExtendedEvent.NODE_MOVED:
         node = (NodeImpl) context.get(InvocationContext.CURRENT_ITEM);
-        if (node != null && !trashService.isInTrash(node)) {
-          applyIndexingOperationOnNodes(node, n -> indexingService.reindex(FileindexingConnector.TYPE, n.getInternalIdentifier()), n -> true);
+        if (node != null) {
+          if (trashService.isInTrash(node)) {
+            // a file moved to the trash leaves the indexes, as a deleted one does
+            applyIndexingOperationOnNodes(node, n -> indexingService.unindex(FileindexingConnector.TYPE, n.getInternalIdentifier()), n -> true);
+          } else if (node.isNodeType(TrashService.EXO_RESTORE_LOCATION)) {
+            // a file moved out of the trash still carries the mixin that tells where it was: it is
+            // indexed again with a creation, its document having left the index with the move to the trash
+            applyIndexingOperationOnNodes(node, n -> indexingService.index(FileindexingConnector.TYPE, n.getInternalIdentifier()), n -> true);
+          } else {
+            // a file moved elsewhere is indexed again at its new place
+            applyIndexingOperationOnNodes(node, n -> indexingService.reindex(FileindexingConnector.TYPE, n.getInternalIdentifier()), n -> true);
+          }
         }
         break;
     }

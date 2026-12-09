@@ -111,6 +111,8 @@ public class Utils {
   public static final long MB = 1024L*KB;
   public static final long GB = 1024L*MB;
 
+  private static final MembershipEntry PLATFORM_ADMINISTRATORS = MembershipEntry.parse("*:/platform/administrators");
+
   public static Node makePath(Node rootNode, String path, String nodetype)
       throws PathNotFoundException, RepositoryException {
     return makePath(rootNode, path, nodetype, null);
@@ -339,6 +341,62 @@ public class Utils {
   public static boolean isInTrash(Node node) throws RepositoryException {
     TrashService trashService = WCMCoreUtils.getService(TrashService.class);
     return trashService.isInTrash(node);
+  }
+
+  /**
+   * Whether a node is out of the reach of an identity because it is in the
+   * trash, which only the platform administrators read until it is restored.
+   * A missing identity is not an administrator; only the PDF and content
+   * viewers answer a request without identity as unauthorized before they call
+   * this method. A version (a frozen node, which lives under the version
+   * storage and not under the trash) is tested on the node it versions, and is
+   * hidden from anyone but an administrator when that node cannot be found.
+   *
+   * @param node the node a request asks for
+   * @param identity the identity of the request
+   * @return true when the node is in the trash and the identity is not a
+   *         platform administrator
+   * @throws RepositoryException when the node can't be tested, which the caller
+   *           answers as it answers a node it cannot read
+   */
+  public static boolean isHiddenInTrash(Node node, Identity identity) throws RepositoryException {
+    return isInTrashOrUnresolved(node) && (identity == null || !identity.isMemberOf(PLATFORM_ADMINISTRATORS));
+  }
+
+  /**
+   * Whether a node is out of the reach of the current user because it is in the
+   * trash, as {@link #isHiddenInTrash(Node, Identity)} tells it for the identity
+   * of the current conversation state, which is missing out of a request. It is
+   * true too when the node can't be tested, so that a caller that answers a
+   * hidden node as not found answers a node it cannot test the same way.
+   *
+   * @param node the node a request asks for
+   * @return true when the node is hidden from the current user, or when it
+   *         can't be tested
+   */
+  public static boolean isHiddenInTrash(Node node) {
+    ConversationState state = ConversationState.getCurrent();
+    try {
+      return isHiddenInTrash(node, state == null ? null : state.getIdentity());
+    } catch (RepositoryException e) {
+      LOG.warn("Cannot tell whether a node is in the trash, it is handled as hidden", e);
+      return true;
+    }
+  }
+
+  /**
+   * Whether a node is in the trash, a version being told by the node it
+   * versions: true when that node cannot be found.
+   */
+  private static boolean isInTrashOrUnresolved(Node node) throws RepositoryException {
+    if (!node.isNodeType("nt:frozenNode")) {
+      return isInTrash(node);
+    }
+    try {
+      return isInTrash(node.getSession().getNodeByUUID(node.getProperty("jcr:frozenUuid").getString()));
+    } catch (ItemNotFoundException | PathNotFoundException | AccessDeniedException e) {
+      return true;
+    }
   }
 
   /**
