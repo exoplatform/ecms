@@ -67,13 +67,17 @@ import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.cms.jcrext.activity.ActivityCommonService;
+import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.LinkUtils;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
+import org.exoplatform.services.jcr.access.AccessManager;
+import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.app.ThreadLocalSessionProviderService;
+import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.jcr.webdav.util.InitParamsDefaults;
 import org.exoplatform.services.jcr.webdav.util.TextUtil;
 import org.exoplatform.services.listener.ListenerService;
@@ -98,6 +102,7 @@ import org.exoplatform.services.rest.ext.webdav.method.UNLOCK;
 import org.exoplatform.services.rest.ext.webdav.method.VERSIONCONTROL;
 import org.exoplatform.services.rest.impl.MultivaluedMapImpl;
 import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
@@ -1047,11 +1052,11 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       try {
         item = nodeFinder.getItem(workspaceName(repoPath),
                                   path(normalizePath(repoPath)),
-                                  true);        
+                                  false);        
       } catch (PathNotFoundException e) {
         item = nodeFinder.getItem(workspaceName(repoPath),
                                   path(Text.escapeIllegalJcrChars(repoPath)),
-                                  true);        
+                                  false);        
       }     
 
     } catch (PathNotFoundException exc) {
@@ -1066,8 +1071,17 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     }    
 
     try {
-      //Broadcast the event when user move node to Trash
       Node node = (Node)item;
+      if (!isRemovalPermitted(repoPath, node)) {
+        // A user without the REMOVE right on the node, or on a node below it, is refused before
+        // anything is removed
+        return Response.status(HTTPStatus.FORBIDDEN).entity("Forbidden").type(MediaType.TEXT_PLAIN).build();
+      }
+      if (WCMCoreUtils.getService(LinkManager.class).isLink(node)) {
+        // A shortcut is removed alone: the activities of its document and its other shortcuts stay
+        return super.delete(repoName, repoPath, lockTokenHeader, ifHeader);
+      }
+      //Broadcast the event when user move node to Trash
       ListenerService listenerService =  WCMCoreUtils.getService(ListenerService.class);
       ActivityCommonService activityService = WCMCoreUtils.getService(ActivityCommonService.class);
       Node parent = node.getParent();
@@ -1110,6 +1124,56 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       }
     }    
     return super.delete(repoName, repoPath, lockTokenHeader, ifHeader);
+  }
+
+  /**
+   * Whether the current user holds the REMOVE right on a node, on every node
+   * below it and on every shortcut of the node that is removed with it, the right
+   * the repository checks on each of them when it saves the removal. The nodes
+   * below are read through a system session: the user's own session lists only
+   * the nodes the user may read, and the repository checks the others as well.
+   * A failure to check the node or the nodes below it answers false, so that the removal is refused.
+   *
+   * @param repoPath the path of the node, for the log
+   * @param node the node to remove, read by the user's session
+   * @return true when the user may remove the node with everything below it
+   */
+  private boolean isRemovalPermitted(String repoPath, Node node) {
+    Session systemSession = null;
+    try {
+      SessionImpl userSession = (SessionImpl) node.getSession();
+      AccessManager accessManager = userSession.getAccessManager();
+      Identity identity = userSession.getUserState().getIdentity();
+      systemSession = repositoryService.getCurrentRepository().getSystemSession(userSession.getWorkspace().getName());
+      Queue<Node> queue = new LinkedList<>();
+      queue.add(((ExtendedSession) systemSession).getNodeByIdentifier(((ExtendedNode) node).getIdentifier()));
+      while (!queue.isEmpty()) {
+        Node current = queue.poll();
+        if (!hasRemoveRight(accessManager, identity, current)) {
+          return false;
+        }
+        for (NodeIterator children = current.getNodes(); children.hasNext();) {
+          queue.add(children.nextNode());
+        }
+      }
+      for (Node shortcut : WCMCoreUtils.getService(LinkManager.class).getAllLinks(node, Utils.EXO_SYMLINK)) {
+        if (!hasRemoveRight(accessManager, identity, shortcut)) {
+          return false;
+        }
+      }
+      return true;
+    } catch (Exception e) {
+      LOG.warn("Cannot check the REMOVE right on " + repoPath + ", below it and on its shortcuts, the removal is refused", e);
+      return false;
+    } finally {
+      if (systemSession != null) {
+        systemSession.logout();
+      }
+    }
+  }
+
+  private boolean hasRemoveRight(AccessManager accessManager, Identity identity, Node node) throws RepositoryException {
+    return accessManager.hasPermission(((ExtendedNode) node).getACL(), new String[] { PermissionType.REMOVE }, identity);
   }
 
   private DocumentAccess readAccess(String workspace, String jcrPath) {
