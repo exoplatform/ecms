@@ -111,7 +111,10 @@ public class AttachmentsRestServiceTest {
 
   /**
    * Any refusal of a space's security settings answers 403 with its code; only
-   * a refusal carrying its audit fields is logged
+   * a refusal carrying its audit fields is logged. Today no rule but "Keep
+   * documents inside the space" refuses inside the move: this pin holds the
+   * endpoint's mapping (note 55892 §4.2, the social refusal type) for the next
+   * one.
    */
   @Test
   public void moveAttachmentRefusedByAnotherSpaceRuleAnswersItsCode() throws Exception {

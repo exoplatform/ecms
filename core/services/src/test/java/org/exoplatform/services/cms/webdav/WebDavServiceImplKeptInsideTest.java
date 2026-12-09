@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -87,6 +88,8 @@ public class WebDavServiceImplKeptInsideTest {
 
   private static final String              PROTECTED_PATH = "/Groups/spaces/team/Documents/report.docx";
 
+  private static final String              TEAM_DOCUMENTS = "/Groups/spaces/team/Documents";
+
   private static final String              PERSONAL       = "collaboration/Users/m___/ma___/mar___/mary/Private/report.docx";
 
   private static final String              PERSONAL_PATH  = "/Users/m___/ma___/mar___/mary/Private/report.docx";
@@ -100,6 +103,8 @@ public class WebDavServiceImplKeptInsideTest {
   private NodeFinder                       nodeFinder;
 
   private ExtendedNode                     document;
+
+  private ExtendedNode                     protectedDocument;
 
   private Space                            space;
 
@@ -130,6 +135,13 @@ public class WebDavServiceImplKeptInsideTest {
     when(document.getSession()).thenReturn(userSession);
     when(document.getPath()).thenReturn(PERSONAL_PATH);
     when(nodeFinder.getItem(anyString(), anyString(), anyBoolean())).thenReturn(document);
+    protectedDocument = node("documentId");
+    when(protectedDocument.getSession()).thenReturn(userSession);
+    when(protectedDocument.getPath()).thenReturn(PROTECTED_PATH);
+    when(nodeFinder.getItem("collaboration", PROTECTED_PATH, false)).thenReturn(protectedDocument);
+    ExtendedNode teamDocuments = node("teamDocumentsId");
+    when(teamDocuments.getPath()).thenReturn(TEAM_DOCUMENTS);
+    when(nodeFinder.getItem("collaboration", TEAM_DOCUMENTS, false)).thenReturn(teamDocuments);
 
     space = new Space();
     space.setId(5L);
@@ -137,6 +149,7 @@ public class WebDavServiceImplKeptInsideTest {
     doReturn(guard).when(webDavService).getDocumentSpaceGuard();
     when(guard.getDocumentIdentifier(any())).thenAnswer(invocation -> ((ExtendedNode) invocation.getArgument(0)).getIdentifier());
     when(guard.getPathSpace(PROTECTED_PATH)).thenReturn(space);
+    when(guard.getPathSpace(TEAM_DOCUMENTS)).thenReturn(space);
     when(guard.isDocumentsKeptInside(space)).thenReturn(true);
     ConversationState.setCurrent(new ConversationState(new Identity("mary")));
   }
@@ -360,6 +373,7 @@ public class WebDavServiceImplKeptInsideTest {
   @Test
   public void testARefusalByThePathNamesTheNodeAtThePath() throws Exception {
     ExtendedNode link = node("linkInTheSpaceId");
+    when(link.getPath()).thenReturn(PROTECTED_PATH);
     when(nodeFinder.getItem("collaboration", PROTECTED_PATH, false)).thenReturn(link);
     when(guard.getDocumentIdentifier(link)).thenReturn("targetElsewhereId");
 
@@ -377,7 +391,7 @@ public class WebDavServiceImplKeptInsideTest {
   @Test
   public void testEachSpaceIsDecidedOncePerCheck() throws Exception {
     when(guard.isDocumentsKeptInside(space)).thenReturn(false);
-    when(guard.getDocumentSpace(document)).thenReturn(space);
+    when(guard.getDocumentSpace(protectedDocument)).thenReturn(space);
     when(guard.getPathSpace("/Groups/spaces/team/Documents/copy.docx")).thenReturn(space);
     String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/team/Documents/copy.docx";
 
@@ -445,6 +459,83 @@ public class WebDavServiceImplKeptInsideTest {
     throw new AssertionError("jcr parses " + path);
   }
 
+
+  /**
+   * A user who reads nothing of a protected drive, neither the path nor a
+   * folder of it, gets the method's own answer, as for a path that does not
+   * exist, the destination of a COPY included: the space's settings are not
+   * read, so the answer does not depend on them. The repository answers an
+   * item its user may not read as one that does not exist (jcr's
+   * SessionImpl#itemExists), as these lookups do
+   */
+  @Test
+  public void testAUserWhoReadsNothingOfAProtectedDriveGetsTheMethodsOwnAnswer() throws Exception {
+    when(guard.getPathSpace(startsWith("/Groups/spaces/team/"))).thenReturn(space);
+    when(nodeFinder.getItem(eq("collaboration"), startsWith("/Groups/spaces/team"), anyBoolean())).thenThrow(new PathNotFoundException("not found"));
+    ExtendedNode spacesFolder = node("spacesFolderId");
+    when(spacesFolder.getPath()).thenReturn("/Groups/spaces");
+    when(nodeFinder.getItem("collaboration", "/Groups/spaces", false)).thenReturn(spacesFolder);
+
+    Response copy = webDavService.copy(REPO, PROTECTED, null, null, null, null, null, null, null);
+    Response mkcol = webDavService.mkcol(REPO, "collaboration" + TEAM_DOCUMENTS + "/Archive", null, null, null, null, null);
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/team/Documents/copy.docx";
+    try {
+      webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+    } catch (NullPointerException e) {
+      // the copy goes on past the check, into a request these mocks do not build
+    }
+
+    assertEquals(HTTPStatus.NOT_FOUND, copy.getStatus());
+    assertEquals("not found", copy.getEntity());
+    assertEquals(HTTPStatus.CONFLICT, mkcol.getStatus());
+    assertEquals("not found", mkcol.getEntity());
+    verify(guard, never()).isDocumentsKeptInside(any());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
+
+  /**
+   * A user who reads no folder at all on the way to a protected path gets the
+   * method's own answer too
+   */
+  @Test
+  public void testAUserWhoReadsNoFolderOfThePathGetsTheMethodsOwnAnswer() throws Exception {
+    when(guard.getPathSpace(startsWith("/Groups/spaces/team/"))).thenReturn(space);
+    when(nodeFinder.getItem(anyString(), anyString(), anyBoolean())).thenThrow(new PathNotFoundException("not found"));
+
+    Response mkcol = webDavService.mkcol(REPO, "collaboration" + TEAM_DOCUMENTS + "/Archive", null, null, null, null, null);
+
+    assertEquals(HTTPStatus.CONFLICT, mkcol.getStatus());
+    assertEquals("not found", mkcol.getEntity());
+    verify(guard, never()).isDocumentsKeptInside(any());
+  }
+
+  /**
+   * A path of a protected drive whose document, reached through a link on its
+   * way, is stored in another space's drive is decided by that space: the
+   * drive the path names holds no document of it
+   */
+  @Test
+  public void testADocumentReachedThroughALinkToAnotherSpaceIsDecidedByThatSpace() throws Exception {
+    Space openSpace = new Space();
+    openSpace.setId(6L);
+    String linkedPath = TEAM_DOCUMENTS + "/Open/report.docx";
+    String storedPath = "/Groups/spaces/open/Documents/report.docx";
+    javax.jcr.Session userSession = document.getSession();
+    ExtendedNode openDocument = node("openDocumentId");
+    when(openDocument.getSession()).thenReturn(userSession);
+    when(openDocument.getPath()).thenReturn(storedPath);
+    when(nodeFinder.getItem("collaboration", linkedPath, false)).thenReturn(openDocument);
+    when(guard.getPathSpace(linkedPath)).thenReturn(space);
+    when(guard.getPathSpace(storedPath)).thenReturn(openSpace);
+    when(guard.getDocumentSpace(openDocument)).thenReturn(openSpace);
+    when(guard.isDocumentsKeptInside(openSpace)).thenReturn(false);
+    Response applied = Response.ok().build();
+    doReturn(applied).when(webDavService).proppatchProperties(any(), any(), any(), any(), any(), any());
+
+    assertSame(applied, webDavService.proppatch(REPO, "collaboration" + linkedPath, null, null, null, titleUpdate()));
+    verify(guard, never()).isDocumentsKeptInside(space);
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
 
   @Test
   public void testAMethodGoesOnOutsideEverySpace() throws Exception {

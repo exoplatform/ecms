@@ -1669,7 +1669,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   /**
    * Refuses, under "Keep documents inside the space", every method but GET and
    * HEAD on a path of a space that keeps its documents inside: a path in its
-   * drive, or one whose node, a link decided as its target as the guard reads
+   * drive, once the user's own read reaches that drive (the node at the path,
+   * or the nearest existing folder above it, is stored there; a user who reads
+   * nothing of it gets the method's own answer, as for a path that does not
+   * exist), or one whose node, a link decided as its target as the guard reads
    * it through its own session, belongs to it: DELETE included, which acts on
    * a link's target too (its activity, the other links to it). A link whose
    * target is gone is decided by its own path; what the method then does with
@@ -1701,15 +1704,17 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       DocumentSpaceGuard guard = getDocumentSpaceGuard();
       Map<Long, Boolean> keptInside = new HashMap<>();
       Node node = readNode(repoPath);
-      Space space = getPathKeptInsideSpace(guard, repoPath, keptInside);
+      Node reached = node == null ? readNearestFolder(repoPath) : node;
+      Space space = getPathKeptInsideSpace(guard, repoPath, reached, keptInside);
       boolean refusedByPath = space != null;
       if (space == null) {
-        space = getNodeKeptInsideSpace(guard, repoPath, node, keptInside);
+        space = getNodeKeptInsideSpace(guard, reached, keptInside);
       }
       if (space == null && destinationRepoPath != null) {
-        space = getPathKeptInsideSpace(guard, destinationRepoPath, keptInside);
+        Node destinationFolder = readNearestFolder(destinationRepoPath);
+        space = getPathKeptInsideSpace(guard, destinationRepoPath, destinationFolder, keptInside);
         if (space == null) {
-          space = getNodeKeptInsideSpace(guard, destinationRepoPath, null, keptInside);
+          space = getNodeKeptInsideSpace(guard, destinationFolder, keptInside);
         }
       }
       if (space == null) {
@@ -1732,25 +1737,39 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   /**
+   * @param reached the node the user's own read reaches: the path's node, or
+   *          the nearest existing folder above a path not written yet
    * @return the space keeping its documents inside whose drive holds the
-   *         path, null when there is none
+   *         path, once the node the user reached is stored in that drive;
+   *         null otherwise, so a user who reads nothing of the drive gets the
+   *         method's own answer, as for a path that does not exist
    */
-  private Space getPathKeptInsideSpace(DocumentSpaceGuard guard, String repoPath, Map<Long, Boolean> keptInside) {
+  private Space getPathKeptInsideSpace(DocumentSpaceGuard guard,
+                                       String repoPath,
+                                       Node reached,
+                                       Map<Long, Boolean> keptInside) throws RepositoryException {
+    if (reached == null) {
+      return null;
+    }
     Space space = guard.getPathSpace(path(normalizePath(repoPath)));
-    return isKeptInside(guard, space, keptInside) ? space : null;
+    return space != null && isStoredIn(guard, reached, space) && isKeptInside(guard, space, keptInside) ? space : null;
+  }
+
+  private boolean isStoredIn(DocumentSpaceGuard guard, Node node, Space space) throws RepositoryException {
+    Space storedSpace = guard.getPathSpace(node.getPath());
+    return storedSpace != null && storedSpace.getSpaceId() == space.getSpaceId();
   }
 
   /**
-   * @return the space keeping its documents inside that the path's node, or
-   *         the nearest existing folder above a path not written yet, belongs
-   *         to, a link decided as its target; null when there is none
+   * @param reached the node the user's own read reaches: the path's node, or
+   *          the nearest existing folder above a path not written yet
+   * @return the space keeping its documents inside that node belongs to, a
+   *         link decided as its target; null when there is none
    */
   private Space getNodeKeptInsideSpace(DocumentSpaceGuard guard,
-                                       String repoPath,
-                                       Node node,
+                                       Node reached,
                                        Map<Long, Boolean> keptInside) throws RepositoryException {
-    Node decidingNode = node == null ? readNearestFolder(repoPath) : node;
-    Space space = decidingNode == null ? null : getNodeSpace(guard, decidingNode);
+    Space space = reached == null ? null : getNodeSpace(guard, reached);
     return isKeptInside(guard, space, keptInside) ? space : null;
   }
 
