@@ -66,6 +66,8 @@ import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.jcr.core.NamespaceAccessor;
+import org.exoplatform.services.jcr.impl.core.LocationFactory;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.social.core.space.model.Space;
@@ -390,26 +392,59 @@ public class WebDavServiceImplKeptInsideTest {
 
   /**
    * A name the repository cannot parse, ending in a bracket that holds no
-   * integer, names no node: the path is decided by its nearest folder, so a
-   * folder of that name is created outside every protected drive and refused
-   * inside one
+   * integer, names no node (its escaped form is the same name: brackets are
+   * not escaped): the path is decided by its nearest folder, so a folder of that name goes on to the
+   * method's own lookup under a folder of no space, and is refused under a
+   * shortcut to a folder of the space. The repository's reaction to the name
+   * is the one jcr's own path parser gives, at the version this module builds
+   * against
    */
   @Test
   public void testANameTheRepositoryCannotParseIsDecidedByItsFolder() throws Exception {
-    String archive = "/Users/m___/ma___/mar___/mary/Private/Archive [old]";
-    when(nodeFinder.getItem("collaboration", archive, false)).thenThrow(new NumberFormatException("For input string: \"old\""));
+    RuntimeException unparsable = parserReaction("/Archive [old]");
+    String privateFolder = "/Users/m___/ma___/mar___/mary/Private";
+    String archive = privateFolder + "/Archive [old]";
+    when(nodeFinder.getItem("collaboration", archive, false)).thenThrow(unparsable);
+    when(nodeFinder.getItem("collaboration", privateFolder, true)).thenThrow(new PathNotFoundException("the method's own lookup"));
 
     Response response = webDavService.mkcol(REPO, "collaboration" + archive, null, null, null, null, null);
 
-    assertNotEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    assertEquals(HTTPStatus.CONFLICT, response.getStatus());
+    assertEquals("the method's own lookup", response.getEntity());
+    verify(guard).getDocumentSpace(document);
     audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
 
-    String protectedArchive = "/Groups/spaces/team/Documents/Archive [old]";
-    when(nodeFinder.getItem("collaboration", protectedArchive, false)).thenThrow(new NumberFormatException("For input string: \"old\""));
-    when(guard.getPathSpace(protectedArchive)).thenReturn(space);
+    String teamFolder = privateFolder + "/Team";
+    String teamArchive = teamFolder + "/Archive [old]";
+    ExtendedNode shortcut = node("teamFolderId");
+    when(nodeFinder.getItem("collaboration", teamArchive, false)).thenThrow(unparsable);
+    when(nodeFinder.getItem("collaboration", teamFolder, false)).thenReturn(shortcut);
+    when(guard.getDocumentSpace(shortcut)).thenReturn(space);
 
-    assertEquals(HTTPStatus.FORBIDDEN, webDavService.mkcol(REPO, "collaboration" + protectedArchive, null, null, null, null, null).getStatus());
+    response = webDavService.mkcol(REPO, "collaboration" + teamArchive, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    assertEquals(CODE, response.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, null, "mkcol", "mary", "legacyWebDAV"));
   }
+
+  /**
+   * @return what jcr's path parser throws on the path, a name of it holding a
+   *         bracket the parser cannot read, the default namespace mapped as a
+   *         repository maps it
+   */
+  private static RuntimeException parserReaction(String path) throws RepositoryException {
+    NamespaceAccessor namespaces = mock(NamespaceAccessor.class);
+    when(namespaces.getNamespaceURIByPrefix("")).thenReturn("");
+    when(namespaces.getNamespacePrefixByURI("")).thenReturn("");
+    try {
+      new LocationFactory(namespaces).parseAbsPath(path);
+    } catch (RuntimeException e) {
+      return e;
+    }
+    throw new AssertionError("jcr parses " + path);
+  }
+
 
   @Test
   public void testAMethodGoesOnOutsideEverySpace() throws Exception {
