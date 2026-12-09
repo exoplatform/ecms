@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -41,7 +42,10 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.URI;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -51,6 +55,7 @@ import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Workspace;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.UriBuilder;
 import javax.ws.rs.core.UriInfo;
 import javax.xml.namespace.QName;
 
@@ -730,12 +735,12 @@ public class WebDavServiceImplKeptInsideTest {
 
   /**
    * A rewritten Destination starts with the repository's name, which every
-   * reader of a Destination cuts it at: a personal folder named after the
-   * repository, holding a protected drive's path below it, is where the copy
-   * lands, the path the check decided
+   * reader of a Destination cuts it at: under a personal folder named after
+   * the repository, holding a protected drive's path below it, jcr's own COPY
+   * copies to the path the check decided
    */
   @Test
-  public void testARewrittenDestinationIsReadWhereTheCheckDecidedIt() throws Exception {
+  public void testARewrittenDestinationIsCopiedWhereTheCheckDecidedIt() throws Exception {
     when(guard.getPathSpace(startsWith(TEAM_DOCUMENTS + "/"))).thenReturn(space);
     String mimic = "/Users/m___/ma___/mar___/mary/Private/" + REPO + "/collaboration" + TEAM_DOCUMENTS;
     javax.jcr.Session userSession = document.getSession();
@@ -743,15 +748,25 @@ public class WebDavServiceImplKeptInsideTest {
     when(mimicFolder.getPath()).thenReturn(mimic);
     when(mimicFolder.getSession()).thenReturn(userSession);
     doReturn(mimicFolder).when(nodeFinder).getItem("collaboration", mimic, true);
+    javax.jcr.Session jcrSession = mock(javax.jcr.Session.class);
+    Workspace jcrWorkspace = mock(Workspace.class);
+    when(jcrWorkspace.getName()).thenReturn("collaboration");
+    when(jcrSession.getWorkspace()).thenReturn(jcrWorkspace);
+    javax.jcr.Node root = mock(javax.jcr.Node.class);
+    when(jcrSession.getRootNode()).thenReturn(root);
+    when(jcrSession.getItem(anyString())).thenReturn(mimicFolder);
+    doReturn(jcrSession).when(webDavService).getWritingSession(any(), any(), any());
+    invokeJcr(doReturn(jcrSession).when(webDavService), "session", new Class<?>[] { String.class, String.class, List.class }, anyString(), anyString(), any());
+    invokeJcr(doReturn(REPO).when(webDavService), "getRepositoryName", new Class<?>[] { String.class }, anyString());
+    UriBuilder base = mock(UriBuilder.class, RETURNS_SELF);
+    when(base.build()).thenReturn(new URI("http://localhost:8080/rest/jcr/" + REPO));
+    when(uriInfo.getBaseUriBuilder()).thenReturn(base);
     String destination = "/jcr/" + REPO + "/" + PERSONAL + "/jcr/" + REPO + "/collaboration" + mimic + "/x.docx";
 
-    webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
+    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, "F", uriInfo, null);
 
-    String rewritten = REPO + "/collaboration" + mimic + "/x.docx";
-    verify(webDavService).getDestination(eq(REPO), any(), eq(rewritten), any(), any(), eq(false));
-    assertEquals(mimic + "/x.docx", webDavService.getDestination(REPO, PERSONAL, rewritten, null, uriInfo, false).nodePath());
-    // jcr's COPY (WebDavServiceImpl#copy, 7.3.x-devx) cuts its Destination at destPath.indexOf(repoName)
-    assertEquals("collaboration" + mimic + "/x.docx", rewritten.substring(rewritten.indexOf(REPO) + REPO.length() + 1));
+    verify(jcrWorkspace).copy(PERSONAL_PATH, mimic + "/x.docx");
+    assertEquals(HTTPStatus.CREATED, copy.getStatus());
     audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
   }
 
@@ -904,6 +919,16 @@ public class WebDavServiceImplKeptInsideTest {
     HierarchicalProperty body = new HierarchicalProperty(new QName("DAV:", "propertyupdate"));
     body.addChild(set);
     return body;
+  }
+
+  /**
+   * Calls, on the mock or its stubbing, a protected method of jcr's WebDAV
+   * service, which this package cannot name
+   */
+  private static Object invokeJcr(WebDavServiceImpl target, String name, Class<?>[] types, Object... args) throws Exception {
+    Method method = org.exoplatform.services.jcr.webdav.WebDavServiceImpl.class.getDeclaredMethod(name, types);
+    method.setAccessible(true);
+    return method.invoke(target, args);
   }
 
   private ExtendedNode node(String identifier) throws Exception {
