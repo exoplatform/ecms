@@ -36,6 +36,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
@@ -44,6 +45,7 @@ import org.exoplatform.services.attachments.model.*;
 import org.exoplatform.services.attachments.rest.model.AttachmentEntity;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.attachments.utils.EntityBuilder;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.rest.http.PATCH;
@@ -59,6 +61,8 @@ import org.exoplatform.social.core.manager.IdentityManager;
 @Tag(name = "/attachments", description = "Managing attachments")
 public class AttachmentsRestService implements ResourceContainer {
   private static final Log    LOG = ExoLogger.getLogger(AttachmentsRestService.class.getName());
+
+  private static final String REST_CHANNEL = "REST";
 
   protected AttachmentService attachmentService;
 
@@ -368,6 +372,7 @@ public class AttachmentsRestService implements ResourceContainer {
           @ApiResponse(responseCode = "204", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
           @ApiResponse(responseCode = "401", description = "Unauthorized operation"),
+          @ApiResponse(responseCode = "403", description = "Refused by the space settings of the attachment: the body is the refusal's message code"),
           @ApiResponse(responseCode = "500", description = "Internal server error") })
   public Response moveAttachmentToNewPath(@Parameter(description = "New path", required = true) @FormParam("newPath") String newPath,
                                           @Parameter(description = "New destination path's drive", required = true) @FormParam("newPathDrive") String newPathDrive,
@@ -392,6 +397,11 @@ public class AttachmentsRestService implements ResourceContainer {
                                                                         entityType,
                                                                         entityId);
       return Response.ok(EntityBuilder.fromAttachment(identityManager, attachment)).build();
+    } catch (SpaceSecurityRefusedException e) {
+      if (e instanceof DocumentKeptInsideRefusedException refusal) {
+        refusal.audit(getCurrentUserIdentity().getUserId(), REST_CHANNEL);
+      }
+      return Response.status(Status.FORBIDDEN).entity(e.getMessageCode()).build();
     } catch (Exception e) {
       LOG.error("Error when trying to move attachment with id {} to new destination path {} ", attachmentId, newPath, e);
       return Response.serverError()
