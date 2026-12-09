@@ -244,17 +244,19 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    *          request's own path and the repository, as
    *          {@link #getRelativeDestination} reads it
    * @return where the COPY writes: the folder of that path resolved, its links
-   *         followed, and the path's name; null when the repository answers
-   *         the folder with a RepositoryException (missing, not readable). A
-   *         folder name the repository cannot parse throws its runtime
-   *         exception, as before
+   *         followed, and the path's name, after the repository's name, which
+   *         every reader of a Destination cuts it at, its first occurrence:
+   *         without it, a folder of that name on the path would cut it there;
+   *         null when the repository answers the folder with a
+   *         RepositoryException (missing, not readable). A folder name the
+   *         repository cannot parse throws its runtime exception, as before
    */
   private String getRealDestinationHeader(String repoName, String destPath) {
     try {
       Item item = nodeFinder.getItem(workspaceName(destPath),
                                      LinkUtils.getParentPath(path(destPath)),
                                      true);
-      return item.getSession().getWorkspace().getName()
+      return repoName + "/" + item.getSession().getWorkspace().getName()
           + LinkUtils.createPath(item.getPath(), LinkUtils.getItemName(path(destPath)));
     } catch (RepositoryException e) {
       if (LOG.isWarnEnabled()) {
@@ -1676,29 +1678,25 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   /**
    * Refuses, under "Keep documents inside the space", every method but GET and
    * HEAD on a path of a space that keeps its documents inside: a path in its
-   * drive, once the user's own read reaches that drive (the path names a node
-   * the user reads, or the nearest existing folder the user reads above it
-   * lies in that drive, on the request's side, links on the way followed or
-   * not; a user who reads nothing of it gets the method's own answer, as for a
-   * path that does not exist), or one whose node, a link decided as its
-   * target as the guard reads
-   * it through its own session, belongs to it: DELETE included, which acts on
-   * a link's target too (its activity, the other links to it). A link whose
-   * target is gone is decided by its own path; what the method then does with
-   * it is unchanged. A path not written yet is
-   * decided by its nearest existing folder. A COPY or
-   * a MOVE is refused as well when its destination lies in such a space, the
-   * destination decided by the folder it lands in: the destination's own
-   * folder, or, for a COPY of depth 0, the destination itself. A path is read
-   * as the
-   * methods resolve it: in its own form, then, when that names nothing, with
-   * its illegal characters escaped, as convertRepoPath and PUT read it, at
+   * drive, once the user's own read reaches that drive (the path names a node the
+   * user reads, or the nearest existing folder the user reads above it lies in
+   * that drive, on the request's side, links on the way followed or not; a user
+   * who reads nothing of it gets the method's own answer, as for a path that does
+   * not exist), or one whose node, a link decided as its target as the guard
+   * reads it through its own session, belongs to it: DELETE included, which acts
+   * on a link's target too (its activity, the other links to it). A link whose
+   * target is gone is decided by its own path; what the method then does with it
+   * is unchanged. A path not written yet is decided by its nearest existing
+   * folder. A COPY or a MOVE is refused as well when its destination lies in such
+   * a space, the destination decided by the folder it lands in: the destination's
+   * own folder, or, for a COPY of depth 0, the destination itself. A path is read
+   * as the methods resolve it: in its own form, then, when that names nothing,
+   * with its illegal characters escaped, as convertRepoPath and PUT read it, at
    * each level of the nearest-folder walk too. Each space is decided once per
    * check, across its path, node and destination; jcr's COPY and MOVE run a
    * DELETE of their destination, which is checked on its own. The refusal is
-   * logged with the document decided, when it exists: the node at a path
-   * refused by its drive, a link's target for a link refused by its target.
-   * A path that
+   * logged with the document decided, when it exists: the node at a path refused
+   * by its drive, a link's target for a link refused by its target. A path that
    * cannot be resolved through its links is decided by itself, where the
    * repository then writes; a space whose settings cannot be read refuses.
    *

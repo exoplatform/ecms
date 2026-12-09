@@ -729,6 +729,33 @@ public class WebDavServiceImplKeptInsideTest {
   }
 
   /**
+   * A rewritten Destination starts with the repository's name, which every
+   * reader of a Destination cuts it at: a personal folder named after the
+   * repository, holding a protected drive's path below it, is where the copy
+   * lands, the path the check decided
+   */
+  @Test
+  public void testARewrittenDestinationIsReadWhereTheCheckDecidedIt() throws Exception {
+    when(guard.getPathSpace(startsWith(TEAM_DOCUMENTS + "/"))).thenReturn(space);
+    String mimic = "/Users/m___/ma___/mar___/mary/Private/" + REPO + "/collaboration" + TEAM_DOCUMENTS;
+    javax.jcr.Session userSession = document.getSession();
+    ExtendedNode mimicFolder = node("mimicFolderId");
+    when(mimicFolder.getPath()).thenReturn(mimic);
+    when(mimicFolder.getSession()).thenReturn(userSession);
+    doReturn(mimicFolder).when(nodeFinder).getItem("collaboration", mimic, true);
+    String destination = "/jcr/" + REPO + "/" + PERSONAL + "/jcr/" + REPO + "/collaboration" + mimic + "/x.docx";
+
+    webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
+
+    String rewritten = REPO + "/collaboration" + mimic + "/x.docx";
+    verify(webDavService).getDestination(eq(REPO), any(), eq(rewritten), any(), any(), eq(false));
+    assertEquals(mimic + "/x.docx", webDavService.getDestination(REPO, PERSONAL, rewritten, null, uriInfo, false).nodePath());
+    // jcr's COPY (WebDavServiceImpl#copy, 7.3.x-devx) cuts its Destination at destPath.indexOf(repoName)
+    assertEquals("collaboration" + mimic + "/x.docx", rewritten.substring(rewritten.indexOf(REPO) + REPO.length() + 1));
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
+
+  /**
    * A rewritable Destination is resolved once: the restriction checks the
    * very destination the copy then writes to
    */
