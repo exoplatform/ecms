@@ -239,12 +239,17 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       webDavServiceInitParams.setEnableAutoVersion(true);
    }
 
-  private String getRealDestinationHeader(String baseURI, String repoName, String destinationHeader) {
-    String destPath = getRelativeDestination(baseURI, repoName, destinationHeader);
-    if (destPath == null) {
-      return null;
-    }
-
+  /**
+   * @param destPath the workspace and the path a Destination names after the
+   *          request's own path and the repository, as
+   *          {@link #getRelativeDestination} reads it
+   * @return where the COPY writes: the folder of that path resolved, its links
+   *         followed, and the path's name; null when the repository answers
+   *         the folder with a RepositoryException (missing, not readable). A
+   *         folder name the repository cannot parse throws its runtime
+   *         exception, as before
+   */
+  private String getRealDestinationHeader(String repoName, String destPath) {
     try {
       Item item = nodeFinder.getItem(workspaceName(destPath),
                                      LinkUtils.getParentPath(path(destPath)),
@@ -361,7 +366,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       return keptInsideResponse;
     }
     String realDestinationHeader = relativeDestination == null ? null
-                                                               : getRealDestinationHeader(uriInfo.getPath(), repoName, destinationHeader);
+                                                               : getRealDestinationHeader(repoName, relativeDestination);
     if (realDestinationHeader != null) {
       destinationHeader = realDestinationHeader;
     }
