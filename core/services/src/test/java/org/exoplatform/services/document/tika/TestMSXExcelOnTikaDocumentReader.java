@@ -166,6 +166,9 @@ public class TestMSXExcelOnTikaDocumentReader extends BaseStandaloneTest
             .getContentAsText(is);
 
          assertTrue("The entities must not be expanded", text.length() < 100000);
+         // The payload is in the shared strings, which are not returned: the sheet names and the numeric cells,
+         // which sit outside it, are
+         assertTrue("The ordinary text must still be extracted", text.contains("Sheet1") && text.contains("1223554"));
       }
       finally
       {

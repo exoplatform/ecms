@@ -107,6 +107,9 @@ public class TestMSXWordOnTikaDocumentReader extends BaseStandaloneTest
             .getContentAsText(is);
 
          assertTrue("The entities must not be expanded", text.length() < 100000);
+         // The run that holds the payload is not returned, the text before it is
+         assertTrue("The ordinary text must still be extracted",
+                    text.contains("Test of English for International Communication"));
       }
       finally
       {
