@@ -12,10 +12,6 @@
   <description>eXo WCM Extension WAR's configuration</description>
   <dependencies>
     <dependency>
-      <groupId>commons-lang</groupId>
-      <artifactId>commons-lang</artifactId>
-    </dependency>
-    <dependency>
       <groupId>io.meeds.portal</groupId>
       <artifactId>portal.component.portal</artifactId>
     </dependency>

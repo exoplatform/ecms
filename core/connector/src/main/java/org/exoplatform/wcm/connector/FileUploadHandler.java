@@ -43,7 +43,8 @@ import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.dom.DOMSource;
 
-import org.apache.commons.lang.StringUtils;
+import org.apache.commons.lang3.StringEscapeUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.simple.JSONValue;
@@ -532,7 +533,7 @@ public class FileUploadHandler {
             ResourceBundleService resourceBundleService = WCMCoreUtils.getService(ResourceBundleService.class);
             ResourceBundle resourceBundle = resourceBundleService.getResourceBundle(CONNECTOR_BUNDLE_LOCATION, new Locale(language));
             String errorMsg = resourceBundle.getString(AUTOVERSION_ERROR_MIME_TYPE);
-            errorMsg = errorMsg.replace("{0}", StringUtils.escape("<span style='font-weight:bold;'>" + parent.getName() + "</span>"));
+            errorMsg = errorMsg.replace("{0}", StringEscapeUtils.escapeJava("<span style='font-weight:bold;'>" + parent.getName() + "</span>"));
             JSONObject jsonObject = new JSONObject();
             jsonObject.put("error_type", "ERROR_MIMETYPE");
             jsonObject.put("error_message", errorMsg);
