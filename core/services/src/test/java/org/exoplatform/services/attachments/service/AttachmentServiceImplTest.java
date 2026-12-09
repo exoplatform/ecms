@@ -37,10 +37,12 @@ import static org.mockito.Mockito.verify;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.atLeastOnce;
 
 import java.security.AccessControlException;
 import java.util.List;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.Session;
 
@@ -107,9 +109,15 @@ public class AttachmentServiceImplTest {
 
   private static final String     DOCUMENT_PATH     = "/Users/doc1";
 
+  private static final String     LINK_ID           = "link1";
+
+  private static final String     LINK_PATH         = "/Groups/spaces/space/Documents/task/1/doc1";
+
   private final ExtendedSession   session           = mock(ExtendedSession.class);
 
   private final AttachmentACLPlugin aclPlugin       = mock(AttachmentACLPlugin.class);
+
+  private final LinkManager     linkManager       = mock(LinkManager.class);
 
   private final UserACL         userAcl           = mock(UserACL.class);
 
@@ -149,7 +157,7 @@ public class AttachmentServiceImplTest {
                                                       mock(ManageDriveService.class),
                                                       mock(NodeHierarchyCreator.class),
                                                       mock(NodeFinder.class),
-                                                      mock(LinkManager.class)));
+                                                      linkManager));
     // The user may detach every attachment of the entity: the JCR and ACL-plugin
     // checks are not under test, the service's decision on what it detaches is
     doReturn(true).when(attachmentService).canDetach(anyLong(), anyString(), anyLong(), anyString());
@@ -406,6 +414,163 @@ public class AttachmentServiceImplTest {
   }
 
   /**
+   * A user the entity type's rule admits detaches no attachment they can't read.
+   * The repository answers a node the user can't read with an access denied on
+   * the lookup. Mutant: with the rule's answer alone the link is deleted.
+   */
+  @Test
+  public void detachIsRefusedForADocumentTheUserCannotRead() throws Exception {
+    admitDetachByTheEntityRule(true);
+    when(session.getNodeByIdentifier("hidden")).thenThrow(new AccessDeniedException("hidden"));
+
+    assertFalse(attachmentService.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, ENTITY_ID, "hidden"));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, "hidden"));
+
+    verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * The same refusal when the node is found and its read right is denied.
+   * Mutant: with the rule's answer alone the link is deleted.
+   */
+  @Test
+  public void detachIsRefusedWhenTheRightToReadTheDocumentIsDenied() throws Exception {
+    admitDetachByTheEntityRule(true);
+    doThrow(new AccessControlException("read")).when(session).checkPermission(DOCUMENT_PATH, PermissionType.READ);
+
+    assertFalse(attachmentService.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID));
+
+    verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * Detaching removes the link, never the document: a user who reads it and
+   * can't remove it still detaches it. Mutant: asking the right to remove the
+   * document refuses the legitimate user.
+   */
+  @Test
+  public void detachIsStoredForAReaderWhoCannotRemoveTheDocument() throws Exception {
+    admitDetachByTheEntityRule(true);
+    doThrow(new AccessControlException("remove")).when(session).checkPermission(DOCUMENT_PATH, PermissionType.REMOVE);
+
+    assertTrue(attachmentService.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID));
+    attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+
+    verify(session, atLeastOnce()).checkPermission(eq(DOCUMENT_PATH), eq(PermissionType.READ));
+    verify(session, never()).checkPermission(eq(DOCUMENT_PATH), eq(PermissionType.REMOVE));
+    verify(linkManager, never()).getTarget(any(Node.class));
+    verify(attachmentStorage).deleteAttachmentItemByIdByEntity(ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+  }
+
+  /**
+   * The entity type's rule still decides: a document the user reads is not
+   * detached when the rule refuses. Mutant: with the document's read right
+   * alone the link is deleted.
+   */
+  @Test
+  public void detachIsRefusedWhenTheEntityRuleRefusesAReadableDocument() throws Exception {
+    admitDetachByTheEntityRule(false);
+
+    assertFalse(attachmentService.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID));
+
+    verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * For a link, the document is the one the link points to: a user who reads
+   * the link and not its target detaches nothing. Mutant: a read check that
+   * stops at the link node lets the link be deleted.
+   */
+  @Test
+  public void detachIsRefusedForALinkWhoseTargetTheUserCannotRead() throws Exception {
+    admitDetachByTheEntityRule(true);
+    Node linkNode = linkNode();
+    when(linkManager.getTarget(linkNode)).thenThrow(new AccessDeniedException("target"));
+
+    assertFalse(attachmentService.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, ENTITY_ID, LINK_ID));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, LINK_ID));
+
+    verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * A link and its target both read are detached, and a link whose target no
+   * longer exists, which has nothing left to read, is detached too. Mutant: a
+   * target that can't be resolved refuses a user who reads the link.
+   */
+  @Test
+  public void detachIsStoredForALinkWhoseTargetTheUserReadsOrIsGone() throws Exception {
+    admitDetachByTheEntityRule(true);
+    Node linkNode = linkNode();
+    when(linkManager.getTarget(linkNode)).thenReturn(mock(Node.class));
+
+    assertTrue(attachmentService.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, ENTITY_ID, LINK_ID));
+    attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, LINK_ID);
+    verify(attachmentStorage, times(1)).deleteAttachmentItemByIdByEntity(ENTITY_ID, ENTITY_TYPE, LINK_ID);
+
+    when(linkManager.getTarget(linkNode)).thenThrow(new ItemNotFoundException("gone"));
+    assertTrue(attachmentService.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, ENTITY_ID, LINK_ID));
+  }
+
+  /**
+   * An object type of the portal access control keeps asking the right to
+   * remove the document, not only to read it. Mutant: asking the right to read
+   * for every type lets a reader detach the activity's document.
+   */
+  @Test
+  public void activityDetachStillAsksTheRightToRemoveTheDocument() throws Exception {
+    when(userAcl.hasAclPlugin("activity")).thenReturn(true);
+    when(userAcl.hasPermission("activity", "1", AclPlugin.EDIT_PERMISSION_TYPE, securityIdentity)).thenReturn(true);
+    doCallRealMethod().when(attachmentService).canDetach(anyLong(), anyString(), anyLong(), anyString());
+    assertTrue(attachmentService.canDetach(USER_IDENTITY_ID, "ACTIVITY", ENTITY_ID, DOCUMENT_ID));
+
+    doThrow(new AccessControlException("remove")).when(session).checkPermission(DOCUMENT_PATH, PermissionType.REMOVE);
+
+    assertFalse(attachmentService.canDetach(USER_IDENTITY_ID, "ACTIVITY", ENTITY_ID, DOCUMENT_ID));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, ENTITY_ID, "ACTIVITY", DOCUMENT_ID));
+    verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * A type no access control covers keeps asking the right to remove the
+   * document. Mutant: asking the right to read for every type lets a reader
+   * detach the document of such a type.
+   */
+  @Test
+  public void detachOfATypeWithNoRuleStillAsksTheRightToRemoveTheDocument() throws Exception {
+    doCallRealMethod().when(attachmentService).canDetach(anyLong(), anyString(), anyLong(), anyString());
+    assertTrue(attachmentService.canDetach(USER_IDENTITY_ID, "workflow", ENTITY_ID, DOCUMENT_ID));
+
+    doThrow(new AccessControlException("remove")).when(session).checkPermission(DOCUMENT_PATH, PermissionType.REMOVE);
+
+    assertFalse(attachmentService.canDetach(USER_IDENTITY_ID, "workflow", ENTITY_ID, DOCUMENT_ID));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, ENTITY_ID, "workflow", DOCUMENT_ID));
+    verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * The entity-wide detach of {@code deleteAllEntityAttachments} asks no
+   * document: the rule alone decides, and the repository is not read.
+   */
+  @Test
+  public void detachWithoutADocumentIsTheEntityRuleAlone() throws Exception {
+    admitDetachByTheEntityRule(true);
+    when(session.getNodeByIdentifier("")).thenThrow(new AccessDeniedException("blank"));
+
+    assertTrue(attachmentService.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, ENTITY_ID, ""));
+
+    verify(session, never()).getNodeByIdentifier(anyString());
+  }
+
+  /**
    * Mutant: without the portal ACL fallback an activity is linked for a user
    * who can't edit it.
    */
@@ -569,6 +734,27 @@ public class AttachmentServiceImplTest {
 
     verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
     verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * Registers the rule of the task entity type with the given answer to a
+   * detach, and makes the service decide a detach itself, as in production
+   */
+  private void admitDetachByTheEntityRule(boolean admitted) {
+    attachmentService.addACLPlugin(aclPlugin);
+    when(aclPlugin.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, String.valueOf(ENTITY_ID))).thenReturn(admitted);
+    doCallRealMethod().when(attachmentService).canDetach(anyLong(), anyString(), anyLong(), anyString());
+  }
+
+  /**
+   * A readable node of the repository that is a link
+   */
+  private Node linkNode() throws Exception {
+    Node linkNode = mock(Node.class);
+    when(linkNode.getPath()).thenReturn(LINK_PATH);
+    when(session.getNodeByIdentifier(LINK_ID)).thenReturn(linkNode);
+    when(linkManager.isLink(linkNode)).thenReturn(true);
+    return linkNode;
   }
 
   private static Attachment visible(String attachmentId) {
