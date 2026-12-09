@@ -36,6 +36,7 @@ import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 
 import org.exoplatform.common.http.HTTPStatus;
+import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
@@ -116,7 +117,7 @@ public class RESTImagesRendererService implements ResourceContainer{
       SessionProvider sessionProvider = sessionProviderService.getSessionProvider(null);
       WCMService wcmService = WCMCoreUtils.getService(WCMService.class);
       Node node = wcmService.getReferencedContent(sessionProvider, workspaceName, nodeIdentifier);
-      if (node == null) return Response.status(HTTPStatus.NOT_FOUND).build();
+      if (node == null || Utils.isHiddenInTrash(node)) return Response.status(HTTPStatus.NOT_FOUND).build();
 
       if ("file".equals(param)) {
         Node dataNode = null;
@@ -128,6 +129,7 @@ public class RESTImagesRendererService implements ResourceContainer{
           dataNode = sessionProvider.getSession(workspaceName,
                                                 repositoryService.getCurrentRepository())
                                     .getNodeByUUID(versionableUUID);
+          if (Utils.isHiddenInTrash(dataNode)) return Response.status(HTTPStatus.NOT_FOUND).build();
         }else {
           return Response.status(HTTPStatus.NOT_FOUND).build();
         }
@@ -150,6 +152,10 @@ public class RESTImagesRendererService implements ResourceContainer{
                        .build();
       }
 
+      if (param.indexOf('/') >= 0) {
+        // the route reads only a property of the node it is asked for
+        return Response.status(HTTPStatus.NOT_FOUND).build();
+      }
       if (ifModifiedSince != null && isModified(ifModifiedSince, node) == false) {
         return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
       }

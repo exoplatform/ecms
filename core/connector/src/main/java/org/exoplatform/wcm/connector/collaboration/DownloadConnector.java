@@ -2,6 +2,7 @@ package org.exoplatform.wcm.connector.collaboration;
 
 import org.exoplatform.common.http.HTTPStatus;
 import org.exoplatform.ecm.utils.text.Text;
+import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
@@ -77,6 +78,9 @@ public class DownloadConnector implements ResourceContainer{
     }
     try {
       node = (Node) session.getItem(path);
+      if (Utils.isHiddenInTrash(node)) {
+        return Response.status(HTTPStatus.NOT_FOUND).build();
+      }
       fileName = node.getName();
       if (node.hasProperty("exo:title")){
         fileName = node.getProperty("exo:title").getString();
