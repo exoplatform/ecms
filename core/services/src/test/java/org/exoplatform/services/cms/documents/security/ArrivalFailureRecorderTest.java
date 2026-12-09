@@ -18,6 +18,7 @@
 package org.exoplatform.services.cms.documents.security;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -65,6 +66,8 @@ public class ArrivalFailureRecorderTest {
   private static final ArrivalOrigin ORIGIN = ArrivalOrigin.recorded("john",
                                                                      "collaboration",
                                                                      "/Users/j___/jo___/joh___/john/Private/doc");
+
+  private static final ArrivalOrigin RESTORER = ArrivalOrigin.recorded("mary", "collaboration", "/Trash/doc");
 
   private SettingService              settingService;
 
@@ -202,9 +205,11 @@ public class ArrivalFailureRecorderTest {
   }
 
   /**
-   * A restore's record keeps the folder the restore landed in and the nearest
-   * kept ancestor; a record written before that field existed reads it as
-   * none. Mutant: the kept ancestor not written.
+   * A restore's record keeps the folder the restore landed in, the nearest
+   * kept ancestor and who restored the node from where in the trash, which
+   * the retry reads; a record written before those fields existed reads them
+   * as none. Mutants: the kept ancestor not written; the restorer not
+   * written.
    */
   @Test
   public void testARestoreRecordIsReadBackWithItsLandingFolderAndKeptAncestor() {
@@ -216,7 +221,8 @@ public class ArrivalFailureRecorderTest {
                                                                 "/Groups/spaces/sales",
                                                                 cameBack,
                                                                 "landing1",
-                                                                "ancestor1");
+                                                                "ancestor1",
+                                                                RESTORER);
     String key = recorder.record(restore);
     stored.put("older:ARRIVAL:0000000000001-000000000001-u",
                SettingValue.create("{\"failureCase\":\"ARRIVAL\",\"nodeId\":\"older\",\"workspace\":\"collaboration\","
@@ -229,6 +235,7 @@ public class ArrivalFailureRecorderTest {
     assertEquals(ArrivalFailureCase.RESTORE, records.get(key).failureCase());
     assertEquals("landing1", records.get(key).destinationFolderId());
     assertEquals("ancestor1", records.get(key).keptAncestorId());
+    assertEquals(RESTORER, records.get(key).toOrigin());
     assertNull(records.get("older:ARRIVAL:0000000000001-000000000001-u").keptAncestorId());
     assertTrue(errors().isEmpty());
   }
@@ -252,6 +259,33 @@ public class ArrivalFailureRecorderTest {
 
     assertEquals(ORIGIN, records.get(key).toOrigin());
     assertEquals(ArrivalOrigin.recorded(null, null, null), records.get("older:ARRIVAL:0000000000001-000000000001-u").toOrigin());
+    assertTrue(errors().isEmpty());
+  }
+
+  /**
+   * A copy of a node whose read was checked when it was linked keeps that in
+   * its record, which the retry merges from whoever copied it (D-42); any
+   * other record, and one written before the field existed, reads it as
+   * false. Mutants: the flag not written; the flag read as true when absent.
+   */
+  @Test
+  public void testALinkedCopysRecordKeepsItsCheckedReadAndAnOlderOneReadsItAsNotChecked() {
+    storeWrites();
+    ArrivalOrigin linked = ArrivalOrigin.linked(null, "collaboration", "/Users/j___/jo___/joh___/john/Private/doc");
+    String linkedKey = recorder.record(ArrivalFailureRecord.arrival(NODE_ID, "collaboration", "/Groups/spaces/sales", "folder1", null, linked));
+    String plainKey = recorder.record(arrival());
+    stored.put("older:ARRIVAL:0000000000001-000000000001-u",
+               SettingValue.create("{\"failureCase\":\"ARRIVAL\",\"nodeId\":\"older\",\"workspace\":\"collaboration\","
+                   + "\"drive\":\"/Groups/spaces/sales\",\"destinationFolderId\":\"folder1\",\"accessList\":null,"
+                   + "\"before\":null,\"broughtBack\":null,\"keptAncestorId\":null,\"actorId\":\"john\","
+                   + "\"sourceWorkspace\":\"collaboration\",\"sourcePath\":\"/doc\"}"));
+
+    Map<String, ArrivalFailureRecord> records = recorder.getRecords();
+
+    assertEquals(ArrivalOrigin.recorded(null, "collaboration", "/Users/j___/jo___/joh___/john/Private/doc", true),
+                 records.get(linkedKey).toOrigin());
+    assertFalse(records.get(plainKey).toOrigin().readChecked());
+    assertFalse(records.get("older:ARRIVAL:0000000000001-000000000001-u").toOrigin().readChecked());
     assertTrue(errors().isEmpty());
   }
 
