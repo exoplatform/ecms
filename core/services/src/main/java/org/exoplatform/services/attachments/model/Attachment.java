@@ -60,6 +60,13 @@ public class Attachment implements Cloneable {
 
   private boolean                       eXoDrive;
 
+  /**
+   * Identifier of the document a link (exo:symlink) attachment points to, null
+   * when the attachment is the document itself or when the user cannot read
+   * the link's target
+   */
+  private String                        sourceID;
+
   @Override
   public Attachment clone() { // NOSONAR
     return new Attachment(id,
@@ -78,6 +85,7 @@ public class Attachment implements Cloneable {
                           previewBreadcrumb,
                           version,
                           cloudDrive,
-                          eXoDrive);
+                          eXoDrive,
+                          sourceID);
   }
 }
