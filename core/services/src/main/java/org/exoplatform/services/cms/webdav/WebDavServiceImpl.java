@@ -240,15 +240,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    }
 
   private String getRealDestinationHeader(String baseURI, String repoName, String destinationHeader) {
-    String serverURI = baseURI + "/jcr/" + repoName;
-
-    destinationHeader = TextUtil.unescape(destinationHeader, '%');
-
-    if (!destinationHeader.startsWith(serverURI)) {
+    String destPath = getRelativeDestination(baseURI, repoName, destinationHeader);
+    if (destPath == null) {
       return null;
     }
-
-    String destPath = destinationHeader.substring(serverURI.length() + 1);
 
     try {
       Item item = nodeFinder.getItem(workspaceName(destPath),
@@ -359,8 +354,12 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedDestinationAccessResponse != null) {
       return restrictedDestinationAccessResponse;
     }
+    String relativeDestination = destinationHeader == null ? null
+                                                           : getRelativeDestination(uriInfo.getPath(), repoName, destinationHeader);
+    String destinationRepoPath = relativeDestination == null ? getDestinationRepoPath(repoName, destinationHeader)
+                                                             : normalizePath(relativeDestination);
     Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath,
-                                                               getCopyLandingRepoPath(repoName, repoPath, destinationHeader, depthHeader),
+                                                               getCopyLandingRepoPath(repoPath, destinationRepoPath, depthHeader),
                                                                "copy");
     if (keptInsideResponse != null) {
       return keptInsideResponse;
@@ -2271,14 +2270,27 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   /**
+   * @return the workspace and the path a Destination names after the
+   *         request's own path and the repository, as requested, no link on
+   *         it followed, which {@link #getRealDestinationHeader} then resolves;
+   *         null for a Destination of any other form
+   */
+  private String getRelativeDestination(String baseURI, String repoName, String destinationHeader) {
+    String serverURI = baseURI + "/jcr/" + repoName;
+    String destination = TextUtil.unescape(destinationHeader, '%');
+    return destination.startsWith(serverURI) ? destination.substring(serverURI.length() + 1) : null;
+  }
+
+  /**
+   * @param destinationRepoPath the destination as requested, in either form
+   *          of the Destination header, no link on it followed
    * @return the path where a COPY adds its node, read as
    *         {@link #getDestination} reads it: the destination, or, for a COPY
    *         of depth 0, which creates its folder inside the destination, a
    *         name under it named after the source; the destination itself for
    *         a Depth jcr refuses
    */
-  private String getCopyLandingRepoPath(String repoName, String repoPath, String destinationHeader, String depthHeader) {
-    String destinationRepoPath = getDestinationRepoPath(repoName, destinationHeader);
+  private String getCopyLandingRepoPath(String repoPath, String destinationRepoPath, String depthHeader) {
     if (destinationRepoPath == null) {
       return null;
     }

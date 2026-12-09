@@ -50,6 +50,7 @@ import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Workspace;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.UriInfo;
 import javax.xml.namespace.QName;
 
 import org.junit.After;
@@ -110,6 +111,8 @@ public class WebDavServiceImplKeptInsideTest {
 
   private MockedStatic<SpaceSecurityAudit> audit;
 
+  private UriInfo                          uriInfo;
+
   @Before
   public void setUp() throws Exception {
     audit = mockStatic(SpaceSecurityAudit.class);
@@ -152,6 +155,8 @@ public class WebDavServiceImplKeptInsideTest {
     when(guard.getPathSpace(TEAM_DOCUMENTS)).thenReturn(space);
     when(guard.isDocumentsKeptInside(space)).thenReturn(true);
     ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+    uriInfo = mock(UriInfo.class);
+    when(uriInfo.getPath()).thenReturn("/jcr/" + REPO + "/" + PERSONAL);
   }
 
   @After
@@ -396,7 +401,7 @@ public class WebDavServiceImplKeptInsideTest {
     String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/team/Documents/copy.docx";
 
     try {
-      webDavService.copy(REPO, PROTECTED, destination, null, null, null, null, null, null);
+      webDavService.copy(REPO, PROTECTED, destination, null, null, null, null, uriInfo, null);
     } catch (NullPointerException e) {
       // the allowed copy goes on past the check, into a request these mocks do not build
     }
@@ -480,7 +485,7 @@ public class WebDavServiceImplKeptInsideTest {
     Response mkcol = webDavService.mkcol(REPO, "collaboration" + TEAM_DOCUMENTS + "/Archive", null, null, null, null, null);
     String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/team/Documents/copy.docx";
     try {
-      webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+      webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
     } catch (NullPointerException e) {
       // the copy goes on past the check, into a request these mocks do not build
     }
@@ -513,7 +518,8 @@ public class WebDavServiceImplKeptInsideTest {
    * A user who reads a protected drive is refused there at any depth under a
    * link of it, wherever the link leads, a personal folder here: a document
    * reached through the link, a name written in the link's folder, a name
-   * written in a folder under it, a COPY whose destination lies there
+   * written in a folder under it, a COPY whose destination lies there, in
+   * either form of its Destination header
    */
   @Test
   public void testAReaderOfAProtectedDriveIsRefusedAtAnyDepthUnderALinkOfIt() throws Exception {
@@ -534,7 +540,9 @@ public class WebDavServiceImplKeptInsideTest {
     Response mkcolInTheLink = webDavService.mkcol(REPO, "collaboration" + link + "/Archive", null, null, null, null, null);
     Response mkcolUnderTheLink = webDavService.mkcol(REPO, "collaboration" + link + "/Sub/Archive", null, null, null, null, null);
     String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration" + link + "/Sub/copy.docx";
-    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
+    String relativeDestination = "/jcr/" + REPO + "/" + PERSONAL + "/jcr/" + REPO + "/collaboration" + link + "/Sub/other.docx";
+    Response relativeCopy = webDavService.copy(REPO, PERSONAL, relativeDestination, null, null, null, null, uriInfo, null);
 
     assertEquals(HTTPStatus.FORBIDDEN, proppatch.getStatus());
     assertEquals(CODE, proppatch.getEntity());
@@ -544,9 +552,11 @@ public class WebDavServiceImplKeptInsideTest {
     assertEquals(CODE, mkcolUnderTheLink.getEntity());
     assertEquals(HTTPStatus.FORBIDDEN, copy.getStatus());
     assertEquals(CODE, copy.getEntity());
+    assertEquals(HTTPStatus.FORBIDDEN, relativeCopy.getStatus());
+    assertEquals(CODE, relativeCopy.getEntity());
     audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "personalDocumentId", "proppatch", "mary", "legacyWebDAV"));
     audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, null, "mkcol", "mary", "legacyWebDAV"), times(2));
-    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"), times(2));
   }
 
   /**
@@ -569,9 +579,9 @@ public class WebDavServiceImplKeptInsideTest {
     doReturn(spacesFolder).when(nodeFinder).getItem("collaboration", "/Groups/spaces", false);
     String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration" + sharedFolder;
 
-    Response depthZero = webDavService.copy(REPO, PERSONAL, destination, null, null, "0", null, null, null);
+    Response depthZero = webDavService.copy(REPO, PERSONAL, destination, null, null, "0", null, uriInfo, null);
     try {
-      webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+      webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
     } catch (NullPointerException e) {
       // the copy goes on past the check, into a request these mocks do not build
     }
@@ -579,6 +589,24 @@ public class WebDavServiceImplKeptInsideTest {
     assertEquals(HTTPStatus.FORBIDDEN, depthZero.getStatus());
     assertEquals(CODE, depthZero.getEntity());
     audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"), times(1));
+  }
+
+  /**
+   * A COPY is decided by its destination as requested, whatever the form of
+   * its Destination header: one naming its target after the request's own
+   * path and the repository, which the method rewrites, is decided like the
+   * same destination sent as a URL
+   */
+  @Test
+  public void testACopyIsDecidedByItsDestinationAsRequestedWhateverTheHeaderForm() throws Exception {
+    when(guard.getPathSpace(startsWith(TEAM_DOCUMENTS + "/"))).thenReturn(space);
+    String destination = "/jcr/" + REPO + "/" + PERSONAL + "/jcr/" + REPO + "/collaboration" + TEAM_DOCUMENTS + "/copy.docx";
+
+    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, copy.getStatus());
+    assertEquals(CODE, copy.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
   }
 
   @Test
@@ -637,7 +665,7 @@ public class WebDavServiceImplKeptInsideTest {
     when(nodeFinder.getItem("collaboration", "/Groups/spaces/sales/Documents/link", false)).thenReturn(linkedFolder);
     when(guard.getDocumentSpace(linkedFolder)).thenReturn(space);
 
-    Response response = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+    Response response = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
 
     assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
     verify(nodeFinder, never()).getItem(eq("collaboration"), eq("/Groups/spaces/sales/Documents/link/copy.docx"), anyBoolean());
@@ -660,7 +688,7 @@ public class WebDavServiceImplKeptInsideTest {
     when(guard.getPathSpace("/Groups/spaces/team/Documents/copy.docx")).thenReturn(space);
     String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/team/Documents/copy.docx";
 
-    Response response = webDavService.copy(REPO, source, destination, null, null, null, null, null, null);
+    Response response = webDavService.copy(REPO, source, destination, null, null, null, null, uriInfo, null);
 
     assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
     assertEquals(CODE, response.getEntity());
@@ -673,7 +701,7 @@ public class WebDavServiceImplKeptInsideTest {
     String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/team/Documents/copy.docx";
     when(guard.getPathSpace("/Groups/spaces/team/Documents/copy.docx")).thenReturn(space);
 
-    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
     Response move = webDavService.move(REPO, PERSONAL, destination, null, null, null, null, null, null);
 
     assertEquals(HTTPStatus.FORBIDDEN, copy.getStatus());
