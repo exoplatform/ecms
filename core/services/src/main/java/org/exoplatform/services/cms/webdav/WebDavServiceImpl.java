@@ -23,6 +23,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.GregorianCalendar;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -121,6 +122,8 @@ import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 import org.exoplatform.upload.UploadFileValidator;
+
+import io.meeds.social.space.security.SpaceSecurityAudit;
 
 /**
  * This class is used to override the default WebDavServiceImpl in order to support symlinks
@@ -236,22 +239,25 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       webDavServiceInitParams.setEnableAutoVersion(true);
    }
 
-  private String getRealDestinationHeader(String baseURI, String repoName, String destinationHeader) {
-    String serverURI = baseURI + "/jcr/" + repoName;
-
-    destinationHeader = TextUtil.unescape(destinationHeader, '%');
-
-    if (!destinationHeader.startsWith(serverURI)) {
-      return null;
-    }
-
-    String destPath = destinationHeader.substring(serverURI.length() + 1);
-
+  /**
+   * @param destPath the workspace and the path a Destination names after the
+   *          request's own path and the repository, as
+   *          {@link #getRelativeDestination} reads it
+   * @return where the COPY writes: the folder of that path resolved, its links
+   *         followed, and the path's name, after the repository's name, which
+   *         every reader of a Destination cuts it at, its first occurrence:
+   *         without it, a folder of that name on the path would cut it there;
+   *         null when the repository answers the folder with a
+   *         RepositoryException (missing, not readable). A folder name the
+   *         repository cannot parse throws its runtime exception, which the
+   *         COPY does not catch
+   */
+  private String getRealDestinationHeader(String repoName, String destPath) {
     try {
       Item item = nodeFinder.getItem(workspaceName(destPath),
                                      LinkUtils.getParentPath(path(destPath)),
                                      true);
-      return item.getSession().getWorkspace().getName()
+      return repoName + "/" + item.getSession().getWorkspace().getName()
           + LinkUtils.createPath(item.getPath(), LinkUtils.getItemName(path(destPath)));
     } catch (RepositoryException e) {
       if (LOG.isWarnEnabled()) {
@@ -274,6 +280,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     Response restrictedFolderAccessResponse = denyRestrictedFolderAccessIfNeeded(repoPath);
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
+    }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "checkin");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
     }
 
 
@@ -306,6 +316,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     Response restrictedFolderAccessResponse = denyRestrictedFolderAccessIfNeeded(repoPath);
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
+    }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "checkout");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
     }
 
     try {
@@ -344,6 +358,21 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       return restrictedFolderAccessResponse;
     }
 
+    String relativeDestination = destinationHeader == null ? null
+                                                           : readRelativeDestination(uriInfo.getPath(), repoName, destinationHeader);
+    String destinationRepoPath = relativeDestination == null ? getDestinationRepoPath(repoName, destinationHeader)
+                                                             : normalizePath(relativeDestination);
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath,
+                                                               getCopyLandingRepoPath(repoPath, destinationRepoPath, depthHeader),
+                                                               "copy");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
+    String realDestinationHeader = relativeDestination == null ? null
+                                                               : getRealDestinationHeader(repoName, relativeDestination);
+    if (realDestinationHeader != null) {
+      destinationHeader = realDestinationHeader;
+    }
     Response restrictedDestinationAccessResponse = denyRestrictedDestinationAccessIfNeeded(repoName, destinationHeader);
     if (restrictedDestinationAccessResponse != null) {
       return restrictedDestinationAccessResponse;
@@ -361,10 +390,6 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
         LOG.warn("Cannot find the item at " + repoName + "/" + repoPath, e);
       }
       return Response.serverError().build();
-    }
-    String realDestinationHeader = getRealDestinationHeader(uriInfo.getPath(), repoName, destinationHeader);
-    if (realDestinationHeader != null) {
-      destinationHeader = realDestinationHeader;
     }
     WebDavDestination destination = getDestination(repoName, repoPath, destinationHeader, depthHeader, uriInfo, false);
     Response additionRefusal = denyAdditionIfNeeded(repoName, destination, lockTokenHeader, ifHeader, false);
@@ -496,6 +521,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "lock");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
 
 
     try {
@@ -528,6 +557,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "unlock");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
 
 
     try {
@@ -557,6 +590,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(path, null, "options");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
 
     return super.options(path);
   }
@@ -576,6 +613,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     Response restrictedFolderAccessResponse = denyRestrictedFolderAccessIfNeeded(repoPath);
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
+    }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "orderpatch");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
     }
 
 
@@ -610,11 +651,16 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
+    int fileNameIndex = repoPath.lastIndexOf("/") + 1;
+    String cleanPath = repoPath.substring(0, fileNameIndex) + Utils.cleanName(repoPath.substring(fileNameIndex));
+    // the path the request resolves is decided, its name cleaned
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(cleanPath, null, "propfind");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
 
 
     try {
-      int fileNameIndex = repoPath.lastIndexOf("/") + 1;
-      String cleanPath = repoPath.substring(0, fileNameIndex) + Utils.cleanName(repoPath.substring(fileNameIndex));
       repoPath = convertRepoPath(cleanPath, true);
     } catch (PathNotFoundException exc) {
       return Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build();
@@ -644,6 +690,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     Response restrictedFolderAccessResponse = denyRestrictedFolderAccessIfNeeded(repoPath);
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
+    }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "proppatch");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
     }
 
 
@@ -698,6 +748,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     Response restrictedFolderAccessResponse = denyRestrictedFolderAccessIfNeeded(repoPath);
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
+    }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "put");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
     }
 
     Session session = null;
@@ -800,6 +854,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "report");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
 
 
     try {
@@ -832,6 +890,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "search");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
 
 
     try {
@@ -863,6 +925,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     Response restrictedFolderAccessResponse = denyRestrictedFolderAccessIfNeeded(repoPath);
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
+    }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "uncheckout");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
     }
 
 
@@ -902,6 +968,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "version-control");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
 
 
     try {
@@ -934,6 +1004,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     Response restrictedFolderAccessResponse = denyRestrictedFolderAccessIfNeeded(repoPath);
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
+    }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "acl");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
     }
 
     try {
@@ -987,6 +1061,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       return restrictedFolderAccessResponse;
     }
 
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, getDestinationRepoPath(repoName, destinationHeader), "move");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
     Response restrictedDestinationAccessResponse = denyRestrictedDestinationAccessIfNeeded(repoName, destinationHeader);
     if (restrictedDestinationAccessResponse != null) {
       return restrictedDestinationAccessResponse;
@@ -1152,6 +1230,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "mkcol");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
+    }
 
     try {
       repoName = repositoryService.getCurrentRepository().getConfiguration().getName();
@@ -1191,6 +1273,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     Response restrictedFolderAccessResponse = denyRestrictedFolderAccessIfNeeded(repoPath);
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
+    }
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "delete");
+    if (keptInsideResponse != null) {
+      return keptInsideResponse;
     }
 
     Item item = null;
@@ -1590,6 +1676,187 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     }
   }
 
+  /**
+   * Refuses, under "Keep documents inside the space", every method but GET and
+   * HEAD on a path of a space that keeps its documents inside: a path in its
+   * drive, once the user's own read reaches that drive (the path names a node the
+   * user reads, or the nearest existing folder the user reads above it lies in
+   * that drive, on the request's side, links on the way followed or not; a user
+   * who reads nothing of it gets the method's own answer, as for a path that does
+   * not exist), or one whose node, a link decided as its target as the guard
+   * reads it through its own session, belongs to it: DELETE included, which acts
+   * on a link's target too (its activity, the other links to it). A link whose
+   * target is gone is decided by its own path; what the method then does with it
+   * is left to the method's own lookup. A path not written yet is decided by its
+   * nearest existing folder. A COPY or a MOVE is refused as well when its
+   * destination lies in such a space, the destination decided by the folder it
+   * lands in: the destination's own folder, or, for a COPY of depth 0, the
+   * destination itself. A path is read as the methods resolve it: in its own
+   * form, then, when that names nothing, with its illegal characters escaped, as
+   * convertRepoPath and PUT read it, at each level of the nearest-folder walk
+   * too. Each space is decided once per check, across its path, node and
+   * destination; jcr's COPY and MOVE run a DELETE of their destination, which is
+   * checked on its own. The refusal is logged with the document decided, when it
+   * exists: the node at a path refused by its drive, a link's target for a link
+   * refused by its target. A path that cannot be resolved through its links is
+   * decided by itself, where the repository then writes; a space whose settings
+   * cannot be read refuses.
+   *
+   * @param repoPath the request's path; PROPFIND, which reads its path with
+   *          its name cleaned, passes the cleaned path. PUT and MKCOL, which
+   *          clean only the name they create, are decided by the folder they
+   *          write in
+   * @param destinationRepoPath the destination of a COPY or a MOVE, null
+   *          otherwise
+   * @param action the request's method, logged as the refused action
+   */
+  private Response denyKeptInsideAccessIfNeeded(String repoPath, String destinationRepoPath, String action) {
+    try {
+      DocumentSpaceGuard guard = getDocumentSpaceGuard();
+      Map<Long, Boolean> keptInside = new HashMap<>();
+      Node node = readNode(repoPath);
+      String reachedPath = node == null ? readNearestFolderPath(repoPath) : path(normalizePath(repoPath));
+      Space space = getPathKeptInsideSpace(guard, repoPath, reachedPath, keptInside);
+      boolean refusedByPath = space != null;
+      if (space == null) {
+        Node reached = node == null ? readNode(workspaceName(repoPath), reachedPath) : node;
+        space = getNodeKeptInsideSpace(guard, reached, keptInside);
+      }
+      if (space == null && destinationRepoPath != null) {
+        String destinationFolderPath = readNearestFolderPath(destinationRepoPath);
+        space = getPathKeptInsideSpace(guard, destinationRepoPath, destinationFolderPath, keptInside);
+        if (space == null) {
+          space = getNodeKeptInsideSpace(guard, readNode(workspaceName(destinationRepoPath), destinationFolderPath), keptInside);
+        }
+      }
+      if (space == null) {
+        return null;
+      }
+      String documentId = null;
+      if (node != null) {
+        documentId = refusedByPath ? ((ExtendedNode) node).getIdentifier() : guard.getDocumentIdentifier(node);
+      }
+      SpaceSecurityAudit.actionRefused(space.getSpaceId(),
+                                       documentId,
+                                       action,
+                                       getCurrentUser(),
+                                       LEGACY_WEBDAV_CHANNEL);
+      return Response.status(HTTPStatus.FORBIDDEN).entity(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT).build();
+    } catch (Exception e) {
+      LOG.warn("WebDAV {} refused on {}: whether its space keeps its documents inside could not be read", action, repoPath, e);
+      return Response.status(HTTPStatus.FORBIDDEN).build();
+    }
+  }
+
+  /**
+   * @param reachedPath the path, on the request's side, where the user's own
+   *          read stops: the path itself when it names a node, else the
+   *          nearest existing folder above it; null when the user reads none
+   * @return the space keeping its documents inside whose drive holds the
+   *         path, once the user's read stops inside that drive, links on the
+   *         way followed or not; null otherwise, so a user who reads nothing
+   *         of the drive gets the method's own answer, as for a path that does
+   *         not exist. A folder of the path that lies in a space's drive lies
+   *         in the drive the path names
+   */
+  private Space getPathKeptInsideSpace(DocumentSpaceGuard guard,
+                                       String repoPath,
+                                       String reachedPath,
+                                       Map<Long, Boolean> keptInside) {
+    Space space = guard.getPathSpace(path(normalizePath(repoPath)));
+    return space != null && guard.getPathSpace(reachedPath) != null && isKeptInside(guard, space, keptInside) ? space : null;
+  }
+
+  /**
+   * @param reached the node the user's own read reaches: the path's node, or
+   *          the nearest existing folder above a path not written yet
+   * @return the space keeping its documents inside that node belongs to, a
+   *         link decided as its target; null when there is none
+   */
+  private Space getNodeKeptInsideSpace(DocumentSpaceGuard guard,
+                                       Node reached,
+                                       Map<Long, Boolean> keptInside) throws RepositoryException {
+    Space space = reached == null ? null : getNodeSpace(guard, reached);
+    return isKeptInside(guard, space, keptInside) ? space : null;
+  }
+
+  /**
+   * @return the space of a node, a link decided as its target; a link whose
+   *         target is gone decided by its own path
+   */
+  private Space getNodeSpace(DocumentSpaceGuard guard, Node node) throws RepositoryException {
+    try {
+      return guard.getDocumentSpace(node);
+    } catch (ItemNotFoundException e) {
+      LOG.debug("WebDAV node {} points to an item that is gone: decided by its own path", node.getPath(), e);
+      return guard.getPathSpace(node.getPath());
+    }
+  }
+
+  private boolean isKeptInside(DocumentSpaceGuard guard, Space space, Map<Long, Boolean> keptInside) {
+    return space != null && keptInside.computeIfAbsent(space.getSpaceId(), spaceId -> guard.isDocumentsKeptInside(space));
+  }
+
+  /**
+   * @return the node a path names, as the methods resolve it: its own form,
+   *         then its escaped form when the first names nothing
+   */
+  private Node readNode(String repoPath) {
+    String workspace = workspaceName(repoPath);
+    Node node = readNode(workspace, path(normalizePath(repoPath)));
+    return node == null ? readNode(workspace, path(Text.escapeIllegalJcrChars(normalizePath(repoPath)))) : node;
+  }
+
+  /**
+   * @return the path of the nearest existing folder above a path, each level
+   *         read in its own form, then in its escaped form, as PUT reads its
+   *         parent: the form the user reads; null when the user reads none
+   */
+  private String readNearestFolderPath(String repoPath) {
+    String workspace = workspaceName(repoPath);
+    String folderPath = path(normalizePath(repoPath));
+    String escapedFolderPath = path(Text.escapeIllegalJcrChars(normalizePath(repoPath)));
+    while ((folderPath = parentOf(folderPath)) != null) {
+      escapedFolderPath = parentOf(escapedFolderPath);
+      if (readNode(workspace, folderPath) != null) {
+        return folderPath;
+      }
+      if (escapedFolderPath != null && !escapedFolderPath.equals(folderPath) && readNode(workspace, escapedFolderPath) != null) {
+        return escapedFolderPath;
+      }
+    }
+    return null;
+  }
+
+  private static String parentOf(String path) {
+    int index = path == null ? -1 : path.lastIndexOf('/');
+    return index > 0 ? path.substring(0, index) : null;
+  }
+
+  /**
+   * @return the node at the path, read through the user's session, the links
+   *         on its way followed and a final link read as itself, which the
+   *         guard decides as its target through its own session: a property's
+   *         node for a property's path, null for no path, when nothing the
+   *         user may read lies there, when the path cannot be resolved, or when the
+   *         repository cannot parse a name of it (jcr's
+   *         LocationFactory#parsePathEntry throws NumberFormatException on a
+   *         name ending in a bracket that holds no integer, "Archive [old]"),
+   *         which the method then creates under its cleaned name
+   */
+  private Node readNode(String workspace, String path) {
+    if (path == null) {
+      return null;
+    }
+    try {
+      Item item = nodeFinder.getItem(workspace, path, false);
+      return item.isNode() ? (Node) item : item.getParent();
+    } catch (RepositoryException | IllegalArgumentException e) {
+      LOG.debug("WebDAV path {} not resolved: decided by its folder", path, e);
+      return null;
+    }
+  }
+
   private boolean changesAccessList(HierarchicalProperty property) {
     if (property == null) {
       return false;
@@ -1666,8 +1933,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       if (move || depth.getStringValue().equalsIgnoreCase(INFINITY_DEPTH)) {
         return new WebDavDestination(workspace, nodePath, parentPath(nodePath), true);
       } else if (depth.getIntValue() == 0) {
-        String sourceName = StringUtils.substringBefore(StringUtils.substringAfterLast(path(normalizePath(repoPath)), "/"), "[");
-        return new WebDavDestination(workspace, nodePath + "/" + sourceName, nodePath, false);
+        return new WebDavDestination(workspace, nodePath + "/" + getSourceName(repoPath), nodePath, false);
       } else {
         return null;
       }
@@ -1993,6 +2259,12 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     return isRestrictedLegacyWebdavPath(repoPath) ? Response.status(Response.Status.FORBIDDEN).build() : null;
   }
 
+  /**
+   * @param destinationHeader the Destination where the method writes: as sent,
+   *          or, for a COPY whose Destination names its target after the
+   *          request's own path and the repository, as the COPY rewrites it,
+   *          its links followed
+   */
   private Response denyRestrictedDestinationAccessIfNeeded(String repoName, String destinationHeader) {
     String destinationRepoPath = getDestinationRepoPath(repoName, destinationHeader);
     return destinationRepoPath == null ? null : denyRestrictedFolderAccessIfNeeded(destinationRepoPath);
@@ -2007,6 +2279,62 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
         && !StringUtils.startsWith(jcrPath, USERS_FOLDER_PATH + "/")
         && !StringUtils.equals(jcrPath, GROUPS_FOLDER_PATH)
         && !StringUtils.startsWith(jcrPath, GROUPS_FOLDER_PATH + "/");
+  }
+
+  /**
+   * @return the workspace and the path a Destination names after the
+   *         request's own path and the repository, as requested, no link on
+   *         it followed, which {@link #getRealDestinationHeader} then resolves;
+   *         null for a Destination of any other form
+   */
+  private String getRelativeDestination(String baseURI, String repoName, String destinationHeader) {
+    String serverURI = baseURI + "/jcr/" + repoName;
+    String destination = TextUtil.unescape(destinationHeader, '%');
+    return destination.startsWith(serverURI) ? destination.substring(serverURI.length() + 1) : null;
+  }
+
+  /**
+   * @return the destination {@link #getRelativeDestination} reads, null for a
+   *         Destination it cannot parse (an escape it cannot read, nothing
+   *         after the repository), which the COPY then reads as sent, as any
+   *         other Destination, its checks included; only a Destination it
+   *         reads is rewritten
+   */
+  private String readRelativeDestination(String baseURI, String repoName, String destinationHeader) {
+    try {
+      return getRelativeDestination(baseURI, repoName, destinationHeader);
+    } catch (RuntimeException e) {
+      LOG.debug("Destination {} read as sent", destinationHeader, e);
+      return null;
+    }
+  }
+
+  /**
+   * @param destinationRepoPath the destination as requested, in either form
+   *          of the Destination header, no link on it followed
+   * @return the path where a COPY adds its node, read as
+   *         {@link #getDestination} reads it: the destination, or, for a COPY
+   *         of depth 0, which creates its folder inside the destination, a
+   *         name under it named after the source; the destination itself for
+   *         a Depth jcr refuses
+   */
+  private String getCopyLandingRepoPath(String repoPath, String destinationRepoPath, String depthHeader) {
+    if (destinationRepoPath == null) {
+      return null;
+    }
+    try {
+      Depth depth = new Depth(depthHeader);
+      if (!depth.getStringValue().equalsIgnoreCase(INFINITY_DEPTH) && depth.getIntValue() == 0) {
+        return destinationRepoPath + "/" + getSourceName(repoPath);
+      }
+    } catch (PreconditionException e) {
+      LOG.debug("Depth {} left to the repository", depthHeader, e);
+    }
+    return destinationRepoPath;
+  }
+
+  private String getSourceName(String repoPath) {
+    return StringUtils.substringBefore(StringUtils.substringAfterLast(path(normalizePath(repoPath)), "/"), "[");
   }
 
   private String getDestinationRepoPath(String repoName, String destinationHeader) {
