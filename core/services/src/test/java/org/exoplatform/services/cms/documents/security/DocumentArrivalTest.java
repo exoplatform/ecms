@@ -22,7 +22,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.LinkedHashMap;
@@ -34,6 +38,8 @@ import javax.jcr.Node;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.social.core.space.model.Space;
 
 /**
@@ -66,6 +72,41 @@ public class DocumentArrivalTest {
     when(guard.getDocumentSpace(destination)).thenReturn(space);
     when(guard.getDriveRoot(space)).thenReturn(SALES);
     arrival = new DocumentArrival(guard, mock(ArrivalFailureRecorder.class), null, null, null);
+  }
+
+  /**
+   * An arrival step merges the folder's entries only for an origin: when the
+   * node's read was checked when it was linked, without reading it again,
+   * else when the origin's user reads it where it came from; never without an
+   * origin, whose user is not known (55581 #28c, the restore). Mutants: a missing origin
+   * merging; the checked read ignored; the user's read ignored.
+   */
+  @Test
+  public void testAnArrivalMergesForACheckedReadOrAReaderAndNeverWithoutAnOrigin() throws Exception {
+    DocumentArrival spied = spy(arrival);
+    ExtendedSession session = mock(ExtendedSession.class);
+    ExtendedNode node = mock(ExtendedNode.class);
+    ArrivalOrigin reader = ArrivalOrigin.recorded("james", "collaboration", "/doc");
+    ArrivalOrigin other = ArrivalOrigin.recorded("mary", "collaboration", "/doc");
+    ArrivalOrigin linked = ArrivalOrigin.linked(null, "collaboration", "/doc");
+    doReturn(true).when(spied).readsAtSource(session, node, reader);
+    doReturn(false).when(spied).readsAtSource(session, node, other);
+
+    assertFalse(spied.mergesFolderEntries(session, node, null, space));
+    assertTrue(spied.mergesFolderEntries(session, node, linked, space));
+    assertTrue(spied.mergesFolderEntries(session, node, reader, space));
+    assertFalse(spied.mergesFolderEntries(session, node, other, space));
+    verify(spied, never()).readsAtSource(session, node, linked);
+  }
+
+  /**
+   * A node below the linked one keeps its checked read, as it keeps its user.
+   * Mutant: at() dropping the flag.
+   */
+  @Test
+  public void testAnOriginAtAnotherPathKeepsItsCheckedRead() {
+    assertTrue(ArrivalOrigin.linked(null, "collaboration", "/doc").at("/doc/child").readChecked());
+    assertFalse(ArrivalOrigin.recorded("james", "collaboration", "/doc").at("/doc/child").readChecked());
   }
 
   @Test

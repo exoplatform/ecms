@@ -62,15 +62,17 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * that same user by an entry of its own list, the parent's owner being someone
  * else; then each of those nodes takes the entries of the folder the arrival
  * lands in, merged identity by identity, when the user who copied or moved it
- * could read it where it came from: a node that user could not read keeps its
- * own list, without its owner's entries, and takes nothing, its list becoming
- * the administrators' entry alone, every right, when nothing else is left. The removal reads only a node's own
- * list and its parent's, so its outcome does not depend on the order in which
- * the nodes are reached; the folder lies outside the arriving subtree. The
- * same rules apply node by node through {@link #handleNode}, which a restore
- * from the trash or the quarantine, the retry of a failure and the upgrade
- * step call; an arrival step that names no origin, a restore's, merges the
- * folder's entries whoever brought the node.
+ * could read it where it came from, or when its read was checked when it was
+ * linked to the entity it is copied from ({@link ArrivalOrigin#linked}): a
+ * node that user could not read keeps its own list, without its owner's
+ * entries, and takes nothing, its list becoming the administrators' entry
+ * alone, every right, when nothing else is left. The removal reads only a
+ * node's own list and its parent's, so its outcome does not depend on the
+ * order in which the nodes are reached; the folder lies outside the arriving
+ * subtree. The same rules apply node by node through {@link #handleNode},
+ * which a restore from the trash or the quarantine, its user being the one who
+ * restored the node, the retry of a failure and the upgrade step call; an
+ * arrival step that names no origin merges nothing.
  */
 public class DocumentArrival {
 
@@ -153,9 +155,11 @@ public class DocumentArrival {
    * Runs the arrival on a node already committed at its destination, through
    * system sessions. The nodes it handles are selected once; each is read
    * again at its turn and handled only while it still lies under the arriving
-   * node and carries its own list. Each node takes the folder's entries only
-   * when the origin's user could read it at its own source path, the origin's
-   * path followed by the node's path below the arriving node: its list as it
+   * node and carries its own list. Each node takes the folder's entries when
+   * its read was checked when it was linked to the entity it is copied from
+   * ({@link ArrivalOrigin#linked}), else only when the origin's user could
+   * read it at its own source path, the origin's path followed by the node's
+   * path below the arriving node: its list as it
    * stands, which a copy and a move keep, read through that workspace's access
    * manager, the user's ownership counting only for an exo:owneable node,
    * whose owner a copy keeps; a node they could not read loses its owner's
@@ -234,10 +238,12 @@ public class DocumentArrival {
    * reads the folder the node is stored in, the folder its restore path lies
    * in, the one it was taken from, for a node directly under the trash home or
    * the quarantine root. An
-   * arrival step naming an origin merges its folder's entries only when the
-   * origin's user could read the node at the path the step names, as
-   * {@link #arrive(String, String, Space, ArrivalOrigin)} reads it, the node
-   * otherwise losing its owner's entries alone. The
+   * arrival step naming an origin merges its folder's entries when the node's
+   * read was checked when it was linked ({@link ArrivalOrigin#linked}), else
+   * only when the origin's user could read the node at the path the step
+   * names, as {@link #arrive(String, String, Space, ArrivalOrigin)} reads it,
+   * the node otherwise losing its owner's entries alone; a step naming no
+   * origin merges nothing. The
    * rules apply in order, from the starting list or the node's current list;
    * a list they leave empty becomes {@link #ADMINISTRATORS} alone, every
    * right, since the repository refuses to save an empty list. The node is
@@ -619,22 +625,24 @@ public class DocumentArrival {
   }
 
   /**
-   * Tells whether an arrival merges the folder's entries into a node: always
-   * without an origin, else when its user could read the node at the path it
-   * came from. A node they could not read is logged.
+   * Tells whether an arrival merges the folder's entries into a node: when its
+   * read was checked when it was linked to the entity it is copied from
+   * ({@link ArrivalOrigin#linked}), else when the origin's user could read it
+   * at the path it came from; never without an origin, whose user is not
+   * known. A node that takes no entries is logged.
    */
-  private boolean mergesFolderEntries(ExtendedSession session,
-                                      ExtendedNode node,
-                                      ArrivalOrigin origin,
-                                      Space space) throws RepositoryException {
-    if (origin == null || readsAtSource(session, node, origin)) {
+  boolean mergesFolderEntries(ExtendedSession session,
+                              ExtendedNode node,
+                              ArrivalOrigin origin,
+                              Space space) throws RepositoryException {
+    if (origin != null && (origin.readChecked() || readsAtSource(session, node, origin))) {
       return true;
     }
     LOG.info("Node {} arrives in space {} without its folder's entries: {} could not read it at {}",
              node.getIdentifier(),
              space.getSpaceId(),
-             origin.actorId() == null ? "no identified user" : origin.actorId(),
-             origin.path());
+             origin == null || origin.actorId() == null ? "no identified user" : origin.actorId(),
+             origin == null ? null : origin.path());
     return false;
   }
 
