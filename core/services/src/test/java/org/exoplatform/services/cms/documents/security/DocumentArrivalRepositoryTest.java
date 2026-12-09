@@ -86,6 +86,9 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
 
   private static final String         TRASH       = "/Trash";
 
+  /** An origin whose read was checked elsewhere: the step merges, whoever brought the node */
+  private static final ArrivalOrigin  MERGING     = ArrivalOrigin.linked(null, "collaboration", null);
+
   private static final String         QUARANTINE  = "/Quarantine";
 
   private static final List<String>   ALL         = Arrays.asList(PermissionType.ALL);
@@ -669,7 +672,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
   public void testHandleNodeAppliesTheArrivalWithTheNodesCurrentParent() throws Exception {
     String id = placed("john", "doc", list("john", ALL, "james", List.of("read")));
 
-    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(null, MERGING), DocumentArrival.SOURCE_RETRY));
 
     assertEquals(merged(list("james", List.of("read")), accessList(DESTINATION)), accessList(DESTINATION + "/doc"));
     assertEquals(new NodeArrivalOutcome(NodeArrivalStatus.WRITTEN, list("john", ALL, "james", List.of("read")), true), outcome);
@@ -685,7 +688,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     String keptId = ((ExtendedNode) session.getItem(DRIVE + "/Documents/kept")).getIdentifier();
     String id = placed("john", "doc", list("john", ALL));
 
-    newArrival().handleNode(request(id, NodeArrivalStep.arrival(keptId), DocumentArrival.SOURCE_ARRIVAL));
+    newArrival().handleNode(request(id, NodeArrivalStep.arrival(keptId, MERGING), DocumentArrival.SOURCE_ARRIVAL));
 
     assertEquals(accessList(DRIVE + "/Documents/kept"), accessList(DESTINATION + "/doc"));
   }
@@ -697,7 +700,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
   public void testAnArrivalThatTakesNothingFromTheOwnerLogsNoRemoval() throws Exception {
     String id = placed("john", "doc", list("james", List.of("read"), "*:/platform/administrators", ALL));
 
-    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(null, MERGING), DocumentArrival.SOURCE_RETRY));
 
     assertEquals(NodeArrivalStatus.WRITTEN, outcome.status());
     assertFalse(outcome.ownerLostPermission());
@@ -884,7 +887,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
                                                    id,
                                                    space,
                                                    null,
-                                                   List.of(NodeArrivalStep.arrival(null), NodeArrivalStep.removal()),
+                                                   List.of(NodeArrivalStep.arrival(null, MERGING), NodeArrivalStep.removal()),
                                                    DocumentArrival.SOURCE_RETRY,
                                                    list("john", ALL, "james", List.of("read")),
                                                    false,
@@ -915,7 +918,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     };
 
     NodeArrivalOutcome read = arrival.handleNode(request(readId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RETRY));
-    NodeArrivalOutcome folder = arrival.handleNode(request(folderId, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+    NodeArrivalOutcome folder = arrival.handleNode(request(folderId, NodeArrivalStep.arrival(null, MERGING), DocumentArrival.SOURCE_RETRY));
     NodeArrivalOutcome write = arrival.handleNode(request(writeId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_RETRY));
 
     assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.FAILED, null), read);
@@ -997,7 +1000,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     String id = placed("john", "doc", list("john", ALL));
 
     for (String folderId : List.of(goneId, trashedId, movedId)) {
-      NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(folderId), DocumentArrival.SOURCE_RETRY));
+      NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(folderId, MERGING), DocumentArrival.SOURCE_RETRY));
 
       assertEquals(folderId, NodeArrivalOutcome.of(NodeArrivalStatus.FOLDER_OUTSIDE, list("john", ALL)), outcome);
     }
@@ -1028,7 +1031,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     remove(DESTINATION + "/gone");
 
     newArrival().handleNode(request(removedId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_UPGRADE));
-    newArrival().handleNode(request(mergedId, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+    newArrival().handleNode(request(mergedId, NodeArrivalStep.arrival(null, MERGING), DocumentArrival.SOURCE_RETRY));
     newArrival().handleNode(request(orphanId, NodeArrivalStep.removal(), DocumentArrival.SOURCE_UPGRADE));
 
     assertEquals(list("john", List.of("read")), accessList(TRASH + "/removed"));
@@ -1048,7 +1051,7 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     trashService.moveToTrash((Node) session.getItem(DESTINATION + "/trashedFolder"), sessionProvider, 0);
     session.save();
 
-    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(null), DocumentArrival.SOURCE_RETRY));
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id, NodeArrivalStep.arrival(null, MERGING), DocumentArrival.SOURCE_RETRY));
 
     assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.FOLDER_OUTSIDE, list("john", ALL, "james", List.of("read"))), outcome);
     assertEquals(list("john", ALL, "james", List.of("read")), accessList(TRASH + "/trashedFolder/doc"));

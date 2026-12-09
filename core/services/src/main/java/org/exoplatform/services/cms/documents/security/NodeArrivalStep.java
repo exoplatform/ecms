@@ -28,20 +28,12 @@ package org.exoplatform.services.cms.documents.security;
  *          ({@link DocumentSpaceGuard#getStoredParentPath})
  * @param origin for {@link NodeArrivalRule#ARRIVAL}, who brought the node and
  *          the path it came from, the node's own: the entries are merged only
- *          when that user could read the node there, the step removing the
- *          owner's entries alone otherwise; null to merge whoever brought it
+ *          when that user could read the node there, or when its read was
+ *          checked when it was linked ({@link ArrivalOrigin#linked}), the step
+ *          removing the owner's entries alone otherwise; null for the other
+ *          rules, an arrival step without one merging nothing
  */
 public record NodeArrivalStep(NodeArrivalRule rule, String folderId, ArrivalOrigin origin) {
-
-  /**
-   * @param folderId the folder whose entries are merged, null for the folder
-   *          the node is stored in
-   * @return an arrival step merging the entries whoever brought the node, as
-   *         a restore from the trash or the quarantine does
-   */
-  public static NodeArrivalStep arrival(String folderId) {
-    return new NodeArrivalStep(NodeArrivalRule.ARRIVAL, folderId, null);
-  }
 
   /**
    * @param folderId the folder whose entries are merged, null for the folder
@@ -49,7 +41,8 @@ public record NodeArrivalStep(NodeArrivalRule rule, String folderId, ArrivalOrig
    * @param origin who brought the node and the path it came from, the node's
    *          own
    * @return an arrival step merging the entries only when that user could read
-   *         the node there
+   *         the node there, or when its read was checked when it was linked
+   *         ({@link ArrivalOrigin#linked})
    */
   public static NodeArrivalStep arrival(String folderId, ArrivalOrigin origin) {
     return new NodeArrivalStep(NodeArrivalRule.ARRIVAL, folderId, origin);

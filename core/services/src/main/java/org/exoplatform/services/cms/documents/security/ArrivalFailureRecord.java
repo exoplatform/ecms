@@ -52,17 +52,24 @@ import java.util.Map;
  * @param keptAncestorId for a restore, the node's nearest ancestor in the
  *          restored subtree that carries its own list and that the restore
  *          kept, as the restore decided it; null for none
- * @param actorId for an arrival, the user who copied or moved the node, whose
- *          reading of it at its source decides whether it takes the folder's
- *          entries; null when no user was known, or for a record written
- *          before the arrival read it, the retry then merging nothing
- * @param sourceWorkspace for an arrival, the workspace the node came from;
- *          null when the arrival named none, the retry then reading the
- *          node's own workspace
- * @param sourcePath for an arrival, the path the node itself came from; null
- *          when the path of a node below the arriving one could not be read
- *          or the arrival named none, the user's ownership then counting for
- *          nothing at the retry
+ * @param actorId for an arrival, the user who copied or moved the node, for a
+ *          restore, the user who restored it, whose reading of it at its
+ *          source decides whether it takes the folder's entries; null when no
+ *          user was known, or for a record written before the arrival read
+ *          it, the retry then merging nothing
+ * @param sourceWorkspace for an arrival or a restore, the workspace the node
+ *          came from; null when the arrival named none, the retry then
+ *          reading the node's own workspace
+ * @param sourcePath for an arrival or a restore, the path the node itself
+ *          came from, in the trash or the quarantine for a restore; null when
+ *          the path of a node below the arriving one could not be read or the
+ *          arrival named none, the user's ownership then counting for nothing
+ *          at the retry
+ * @param readChecked for an arrival, true when the node's read was checked
+ *          when it was linked to the entity it was copied from
+ *          ({@link ArrivalOrigin#linked}), the retry then merging whoever
+ *          copied it; null for any other record, a record written without it
+ *          included, read as false
  */
 public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String nodeId,
@@ -75,7 +82,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String keptAncestorId,
                                    String actorId,
                                    String sourceWorkspace,
-                                   String sourcePath) {
+                                   String sourcePath,
+                                   Boolean readChecked) {
 
   /**
    * @param nodeId the node's id
@@ -105,7 +113,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     null,
                                     origin.actorId(),
                                     origin.workspace(),
-                                    origin.path());
+                                    origin.path(),
+                                    readChecked(origin));
   }
 
   /**
@@ -118,6 +127,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
    * @param landingFolderId the folder the restore landed in
    * @param keptAncestorId the node's nearest kept ancestor in the restored
    *          subtree, null for none
+   * @param origin who restored the node and the path it came from in the trash
+   *          or the quarantine, the node's own
    * @return the record of a restore from the trash or the quarantine whose
    *         handling of the node failed
    */
@@ -126,7 +137,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                              String drive,
                                              Map<String, List<String>> accessList,
                                              String landingFolderId,
-                                             String keptAncestorId) {
+                                             String keptAncestorId,
+                                             ArrivalOrigin origin) {
     return new ArrivalFailureRecord(ArrivalFailureCase.RESTORE,
                                     nodeId,
                                     workspace,
@@ -136,9 +148,10 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     null,
                                     null,
                                     keptAncestorId,
-                                    null,
-                                    null,
-                                    null);
+                                    origin.actorId(),
+                                    origin.workspace(),
+                                    origin.path(),
+                                    readChecked(origin));
   }
 
   /**
@@ -166,14 +179,20 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     null,
                                     null,
                                     null,
+                                    null,
                                     null);
   }
 
   /**
-   * @return the origin an arrival's record names, for the retry
+   * @return the origin an arrival's or a restore's record names, for the
+   *         retry
    */
   public ArrivalOrigin toOrigin() {
-    return ArrivalOrigin.recorded(actorId, sourceWorkspace, sourcePath);
+    return ArrivalOrigin.recorded(actorId, sourceWorkspace, sourcePath, Boolean.TRUE.equals(readChecked));
+  }
+
+  private static Boolean readChecked(ArrivalOrigin origin) {
+    return origin.readChecked() ? Boolean.TRUE : null;
   }
 
 }
