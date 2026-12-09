@@ -26,6 +26,7 @@ import javax.jcr.*;
 import org.apache.commons.lang3.StringUtils;
 
 import io.meeds.portal.plugin.AclPlugin;
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.container.ExoContainerContext;
@@ -40,6 +41,7 @@ import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.cms.documents.DocumentService;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
@@ -515,6 +517,7 @@ public class AttachmentServiceImpl implements AttachmentService {
                                                 nodeFinder,
                                                 newPathDrive,
                                                 newPath);
+      getDocumentSpaceGuard().checkCanLeaveSpace(attachmentNode, destNode, DocumentSpaceGuard.MOVE_ATTACHMENT_ACTION);
       // a move adds the node to the folder: the repository checks only add_node
       // there, while every other addition there also needs set_property
       if (!PermissionUtil.canAddNode(destNode) || !PermissionUtil.canSetProperty(destNode)) {
@@ -529,6 +532,8 @@ public class AttachmentServiceImpl implements AttachmentService {
                                               Utils.getCurrentWorkspace(repositoryService),
                                               session,
                                               attachmentId);
+    } catch (SpaceSecurityRefusedException e) {
+      throw e;
     } catch (Exception e) {
       throw new IllegalStateException("Error while trying to move attachment node with id " + attachmentId + " to the new path "
           + newPath, e);
@@ -685,6 +690,13 @@ public class AttachmentServiceImpl implements AttachmentService {
 
   public void addAttachmentEntityTypePlugin(AttachmentEntityTypePlugin attachmentEntityTypePlugin) {
     this.attachmentPlugins.put(attachmentEntityTypePlugin.getEntityType(), attachmentEntityTypePlugin);
+  }
+
+  /**
+   * @return the guard deciding the space rules of a document
+   */
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
   }
 
   public AttachmentEntityTypePlugin getAttachmentEntityTypePlugin (String entityType) {
