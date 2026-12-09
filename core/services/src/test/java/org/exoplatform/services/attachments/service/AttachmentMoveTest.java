@@ -17,6 +17,8 @@
 */
 package org.exoplatform.services.attachments.service;
 
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -46,6 +48,8 @@ import org.mockito.MockedStatic;
 
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
 import org.exoplatform.services.attachments.utils.Utils;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
@@ -71,6 +75,8 @@ public class AttachmentMoveTest {
 
   private MockedStatic<Utils>   utils;
 
+  private DocumentSpaceGuard    guard;
+
   @Before
   public void setUp() throws Exception {
     attachmentService = spy(new AttachmentServiceImpl(mock(AttachmentStorage.class),
@@ -83,6 +89,8 @@ public class AttachmentMoveTest {
                                                       null,
                                                       null));
     doReturn(true).when(attachmentService).canEdit(1L, "task", 2L, ATTACHMENT_ID);
+    guard = mock(DocumentSpaceGuard.class);
+    doReturn(guard).when(attachmentService).getDocumentSpaceGuard();
     session = mock(Session.class, withSettings().extraInterfaces(ExtendedSession.class));
     attachment = mock(Node.class);
     when(attachment.getName()).thenReturn("shortcut.docx");
@@ -127,6 +135,27 @@ public class AttachmentMoveTest {
     verify(session).move("/Users/j___/jo___/joh___/john/Private/shortcut.docx",
                          "/Groups/spaces/sales/Documents/folder/shortcut.docx");
     verify(session).save();
+    verify(guard).checkCanLeaveSpace(attachment, destination, DocumentSpaceGuard.MOVE_ATTACHMENT_ACTION);
+  }
+
+  /**
+   * "Keep documents inside the space" decides on the destination folder the
+   * drive and path resolve to, and its refusal reaches the caller as it is,
+   * before anything moves
+   */
+  @Test
+  public void testAMoveTakingADocumentOutOfItsSpaceIsRefusedBeforeAnythingMoves() throws Exception {
+    DocumentKeptInsideRefusedException refusal = new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                                                         5L,
+                                                                                         ATTACHMENT_ID,
+                                                                                         DocumentSpaceGuard.MOVE_ATTACHMENT_ACTION);
+    doThrow(refusal).when(guard).checkCanLeaveSpace(attachment, destination, DocumentSpaceGuard.MOVE_ATTACHMENT_ACTION);
+
+    assertSame(refusal,
+               assertThrows(DocumentKeptInsideRefusedException.class,
+                            () -> attachmentService.moveAttachmentToNewPath(1L, ATTACHMENT_ID, "sales", "folder", "task", 2L)));
+    verify(session, never()).move(anyString(), anyString());
+    verify(session, never()).save();
   }
 
   private void assertRefused() throws Exception {

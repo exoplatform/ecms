@@ -29,6 +29,7 @@ import javax.jcr.Session;
 
 import org.apache.commons.lang3.StringUtils;
 
+import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.TrashService;
@@ -62,6 +63,10 @@ public class DocumentSpaceGuard {
   public static final String   KEPT_INSIDE_SHARE         = "documents.space.keptInside.share";
 
   public static final String   CHANGE_PERMISSIONS_ACTION = "changePermissions";
+
+  public static final String   KEPT_INSIDE_COPY_MOVE_SHORTCUT = "documents.space.keptInside.copyMoveShortcut";
+
+  public static final String   MOVE_ATTACHMENT_ACTION    = "moveAttachment";
 
   private static final String  EXO_PRIVILEGEABLE         = "exo:privilegeable";
 
@@ -134,13 +139,92 @@ public class DocumentSpaceGuard {
     if (linkManager.isLink(document)) {
       document = linkManager.getTarget(document, true);
     }
-    String path = getStoredPath(document);
+    return getPathSpace(getStoredPath(document));
+  }
+
+  /**
+   * Reads, from a path alone, the space whose drive it lies in, as
+   * {@link #getDocumentSpace} reads a stored path. The node need not exist,
+   * and no link on the path is followed.
+   *
+   * @param path a node's path
+   * @return the space whose drive holds the path, or null
+   */
+  public Space getPathSpace(String path) {
     String spacesRoot = nodeHierarchyCreator.getJcrPath(BasePath.CMS_GROUPS_PATH) + SPACES_SEGMENT;
     if (path == null || !path.startsWith(spacesRoot)) {
       return null;
     }
     String groupName = StringUtils.substringBefore(path.substring(spacesRoot.length()), "/");
     return StringUtils.isBlank(groupName) ? null : spaceService.getSpaceByGroupId(SPACES_SEGMENT + groupName);
+  }
+
+  /**
+   * Reads "Keep documents inside the space" from the space's committed
+   * settings. A space whose settings row is gone, or whose settings cannot be
+   * read, is taken to keep its documents inside: a refusal it decides fails
+   * closed.
+   *
+   * @param space a space
+   * @return whether the space keeps its documents inside
+   */
+  public boolean isDocumentsKeptInside(Space space) {
+    try {
+      return spaceSecurityService.isDocumentsKeptInside(spaceSecurityService.getSettings(space.getSpaceId()));
+    } catch (ObjectNotFoundException e) {
+      return true;
+    } catch (RuntimeException e) {
+      LOG.warn("Whether space {} keeps its documents inside could not be read: taken as kept inside", space.getSpaceId(), e);
+      return true;
+    }
+  }
+
+  /**
+   * Decides a copy, a move or a shortcut of a document under "Keep documents
+   * inside the space": while its space keeps its documents inside, the
+   * document may go only to a folder of that same space. Another space, a
+   * sub-space, a personal drive or a folder in no space is outside it, and so
+   * is a destination whose space cannot be read. Nobody is exempt.
+   *
+   * @param source the document copied, moved or linked to; a symlink is
+   *          decided as its target
+   * @param destination the folder it goes to, a folder shortcut deciding as
+   *          its target; null when it cannot be read
+   * @return the space the operation would take the document out of, whose
+   *         "Keep documents inside the space" refuses it; null when the
+   *         document may go there
+   * @throws RepositoryException when the source's space cannot be read: the
+   *           caller writes nothing
+   */
+  public Space getLeftKeptInsideSpace(Node source, Node destination) throws RepositoryException {
+    Space space = getDocumentSpace(source);
+    if (space == null || !isDocumentsKeptInside(space)) {
+      return null;
+    }
+    return isInSpace(destination, space) ? null : space;
+  }
+
+  /**
+   * Refuses, as {@link #getLeftKeptInsideSpace} decides, a copy, a move or a
+   * shortcut that would take a document out of its space.
+   *
+   * @param source the document copied, moved or linked to
+   * @param destination the folder it goes to; null when it cannot be read
+   * @param action the operation, reported when the refusal is logged
+   * @throws DocumentKeptInsideRefusedException when the operation leaves a
+   *           space keeping its documents inside, carrying the source's
+   *           identifier
+   * @throws RepositoryException when the source's space cannot be read
+   */
+  public void checkCanLeaveSpace(Node source, Node destination, String action) throws DocumentKeptInsideRefusedException,
+                                                                                     RepositoryException {
+    Space space = getLeftKeptInsideSpace(source, destination);
+    if (space != null) {
+      throw new DocumentKeptInsideRefusedException(KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                   space.getSpaceId(),
+                                                   ((ExtendedNode) source).getIdentifier(),
+                                                   action);
+    }
   }
 
   /**
@@ -344,6 +428,19 @@ public class DocumentSpaceGuard {
       }
     }
     node.save();
+  }
+
+  private boolean isInSpace(Node node, Space space) {
+    if (node == null) {
+      return false;
+    }
+    try {
+      Space nodeSpace = getDocumentSpace(node);
+      return nodeSpace != null && nodeSpace.getSpaceId() == space.getSpaceId();
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.warn("The space of a destination could not be read: taken as outside space {}", space.getSpaceId(), e);
+      return false;
+    }
   }
 
   private String getStoredPath(Node document) throws RepositoryException {

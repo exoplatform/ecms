@@ -1,0 +1,328 @@
+/*
+ * Copyright (C) 2026 eXo Platform SAS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <http://www.gnu.org/licenses/>.
+ *
+*/
+package org.exoplatform.services.cms.webdav;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
+
+import java.lang.reflect.Field;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.Supplier;
+
+import javax.jcr.AccessDeniedException;
+import javax.jcr.PathNotFoundException;
+import javax.jcr.RepositoryException;
+import javax.jcr.Workspace;
+import javax.ws.rs.core.Response;
+import javax.xml.namespace.QName;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.mockito.MockedStatic;
+
+import org.exoplatform.common.http.HTTPStatus;
+import org.exoplatform.common.util.HierarchicalProperty;
+import org.exoplatform.commons.api.settings.ExoFeatureService;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.link.NodeFinder;
+import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.config.RepositoryEntry;
+import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.social.core.space.model.Space;
+
+import io.meeds.social.space.security.SpaceSecurityAudit;
+
+/**
+ * Under "Keep documents inside the space", the legacy WebDAV refuses every
+ * method but GET and HEAD on a path of a space that keeps its documents
+ * inside, and a COPY or a MOVE whose destination lies in one.
+ */
+public class WebDavServiceImplKeptInsideTest {
+
+  private static final String              REPO           = "repository";
+
+  private static final String              PROTECTED      = "collaboration/Groups/spaces/team/Documents/report.docx";
+
+  private static final String              PROTECTED_PATH = "/Groups/spaces/team/Documents/report.docx";
+
+  private static final String              PERSONAL       = "collaboration/Users/m___/ma___/mar___/mary/Private/report.docx";
+
+  private static final String              PERSONAL_PATH  = "/Users/m___/ma___/mar___/mary/Private/report.docx";
+
+  private static final String              CODE           = DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT;
+
+  private WebDavServiceImpl                webDavService;
+
+  private DocumentSpaceGuard               guard;
+
+  private NodeFinder                       nodeFinder;
+
+  private ExtendedNode                     document;
+
+  private Space                            space;
+
+  private MockedStatic<SpaceSecurityAudit> audit;
+
+  @Before
+  public void setUp() throws Exception {
+    audit = mockStatic(SpaceSecurityAudit.class);
+    webDavService = mock(WebDavServiceImpl.class, withSettings().defaultAnswer(CALLS_REAL_METHODS));
+    ExoFeatureService featureService = mock(ExoFeatureService.class);
+    when(featureService.isActiveFeature(anyString())).thenReturn(true);
+    setField("exoFeatureService", featureService);
+    nodeFinder = mock(NodeFinder.class);
+    setField("nodeFinder", nodeFinder);
+    RepositoryService repositoryService = mock(RepositoryService.class);
+    setField("repositoryService", repositoryService);
+    ManageableRepository repository = mock(ManageableRepository.class);
+    RepositoryEntry repositoryEntry = new RepositoryEntry();
+    repositoryEntry.setName(REPO);
+    when(repository.getConfiguration()).thenReturn(repositoryEntry);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+
+    document = node("documentId");
+    javax.jcr.Session userSession = mock(javax.jcr.Session.class);
+    Workspace workspace = mock(Workspace.class);
+    when(workspace.getName()).thenReturn("collaboration");
+    when(userSession.getWorkspace()).thenReturn(workspace);
+    when(document.getSession()).thenReturn(userSession);
+    when(document.getPath()).thenReturn(PERSONAL_PATH);
+    when(nodeFinder.getItem(anyString(), anyString(), anyBoolean())).thenReturn(document);
+
+    space = new Space();
+    space.setId(5L);
+    guard = mock(DocumentSpaceGuard.class);
+    doReturn(guard).when(webDavService).getDocumentSpaceGuard();
+    when(guard.getPathSpace(PROTECTED_PATH)).thenReturn(space);
+    when(guard.isDocumentsKeptInside(space)).thenReturn(true);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+  }
+
+  @After
+  public void tearDown() {
+    ConversationState.setCurrent(null);
+    audit.close();
+  }
+
+  @Test
+  public void testEveryMethodButGetAndHeadIsRefusedOnAPathOfASpaceKeepingItsDocumentsInside() {
+    Map<String, Supplier<Response>> methods = new LinkedHashMap<>();
+    methods.put("checkin", () -> webDavService.checkin(REPO, PROTECTED, null, null));
+    methods.put("checkout", () -> webDavService.checkout(REPO, PROTECTED, null, null));
+    methods.put("copy", () -> webDavService.copy(REPO, PROTECTED, null, null, null, null, null, null, null));
+    methods.put("lock", () -> webDavService.lock(REPO, PROTECTED, null, null, null, null));
+    methods.put("unlock", () -> webDavService.unlock(REPO, PROTECTED, null, null));
+    methods.put("options", () -> webDavService.options(PROTECTED));
+    methods.put("order", () -> webDavService.order(REPO, PROTECTED, null, null, null, null));
+    methods.put("propfind", () -> webDavService.propfind(REPO, PROTECTED, null, null, null));
+    methods.put("proppatch", () -> webDavService.proppatch(REPO, PROTECTED, null, null, null, null));
+    methods.put("put", () -> webDavService.put(REPO, PROTECTED, null, null, null, null, null, null, null, null, null));
+    methods.put("report", () -> webDavService.report(REPO, PROTECTED, null, null, null));
+    methods.put("search", () -> webDavService.search(REPO, PROTECTED, null, null));
+    methods.put("uncheckout", () -> webDavService.uncheckout(REPO, PROTECTED, null, null));
+    methods.put("version-control", () -> webDavService.versionControl(REPO, PROTECTED, null, null));
+    methods.put("acl", () -> webDavService.acl(REPO, PROTECTED, null, null, null));
+    methods.put("move", () -> webDavService.move(REPO, PROTECTED, null, null, null, null, null, null, null));
+    methods.put("mkcol", () -> webDavService.mkcol(REPO, PROTECTED, null, null, null, null, null));
+    methods.put("delete", () -> webDavService.delete(REPO, PROTECTED, null, null));
+
+    methods.forEach((action, method) -> {
+      Response response = method.get();
+
+      assertEquals(action, HTTPStatus.FORBIDDEN, response.getStatus());
+      assertEquals(action, CODE, response.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", action, "mary", "legacyWebDAV"));
+    });
+  }
+
+  /**
+   * GET and HEAD serve the reading paths: "Keep documents inside the space"
+   * leaves them to their own checks
+   */
+  @Test
+  public void testGetAndHeadAreLeftToTheirOwnChecks() throws Exception {
+    when(nodeFinder.getItem(anyString(), anyString(), anyBoolean())).thenThrow(new PathNotFoundException(PROTECTED_PATH));
+
+    assertEquals(HTTPStatus.NOT_FOUND, webDavService.get(REPO, PROTECTED, null, null, null, null, null).getStatus());
+    assertEquals(HTTPStatus.NOT_FOUND, webDavService.head(REPO, PROTECTED, null).getStatus());
+    verifyNoInteractions(guard);
+  }
+
+  @Test
+  public void testAMethodGoesOnInASpaceThatDoesNotKeepItsDocumentsInside() {
+    when(guard.isDocumentsKeptInside(space)).thenReturn(false);
+    when(guard.getAccessListChangeRefusal(any(), anyString(), any())).thenReturn(null);
+    Response applied = Response.ok().build();
+    doReturn(applied).when(webDavService).changeAccessList(any(), any(), any(), any(), any());
+
+    assertSame(applied, webDavService.acl(REPO, PROTECTED, null, null, null));
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
+
+  @Test
+  public void testAMethodGoesOnOutsideEverySpace() throws Exception {
+    Response applied = Response.ok().build();
+    doReturn(applied).when(webDavService).proppatchProperties(any(), any(), any(), any(), any(), any());
+
+    assertSame(applied, webDavService.proppatch(REPO, PERSONAL, null, null, null, titleUpdate()));
+    verify(guard).getDocumentSpace(document);
+    verify(guard, never()).isDocumentsKeptInside(any());
+  }
+
+  /**
+   * A link outside the space's drive is decided as its target: the method
+   * would act on the space's document
+   */
+  @Test
+  public void testALinkToADocumentOfASpaceKeepingItsDocumentsInsideIsRefused() throws Exception {
+    when(guard.getDocumentSpace(document)).thenReturn(space);
+
+    Response response = webDavService.move(REPO, PERSONAL, null, null, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    assertEquals(CODE, response.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "move", "mary", "legacyWebDAV"));
+  }
+
+  /**
+   * A path not written yet, one the user cannot read, or one that cannot be
+   * resolved is decided by its nearest folder: a new file under a link to a
+   * folder of the space is refused
+   */
+  @Test
+  public void testAPathNotWrittenYetIsDecidedByItsNearestFolder() throws Exception {
+    ExtendedNode folder = node("folderId");
+    when(nodeFinder.getItem("collaboration", PERSONAL_PATH, true)).thenThrow(new PathNotFoundException(PERSONAL_PATH));
+    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___/mary/Private", true)).thenThrow(new AccessDeniedException());
+    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___/mary", true)).thenThrow(new RepositoryException("unresolved"));
+    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___", true)).thenReturn(folder);
+    when(guard.getDocumentSpace(folder)).thenReturn(space);
+
+    Response response = webDavService.put(REPO, PERSONAL, null, null, null, null, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(eq(5L), isNull(), eq("put"), eq("mary"), eq("legacyWebDAV")));
+  }
+
+  /**
+   * The destination of a COPY or a MOVE is decided by the folder it lands in,
+   * a link followed to its target, never by the destination node itself
+   */
+  @Test
+  public void testACopyIntoALinkToAFolderOfASpaceKeepingItsDocumentsInsideIsRefused() throws Exception {
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/sales/Documents/link/copy.docx";
+    ExtendedNode linkedFolder = node("folderId");
+    when(nodeFinder.getItem("collaboration", "/Groups/spaces/sales/Documents/link", true)).thenReturn(linkedFolder);
+    when(guard.getDocumentSpace(linkedFolder)).thenReturn(space);
+
+    Response response = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    verify(nodeFinder, never()).getItem("collaboration", "/Groups/spaces/sales/Documents/link/copy.docx", true);
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
+  }
+
+  @Test
+  public void testACopyOrAMoveIntoASpaceKeepingItsDocumentsInsideIsRefused() {
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/team/Documents/copy.docx";
+    when(guard.getPathSpace("/Groups/spaces/team/Documents/copy.docx")).thenReturn(space);
+
+    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+    Response move = webDavService.move(REPO, PERSONAL, destination, null, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, copy.getStatus());
+    assertEquals(CODE, copy.getEntity());
+    assertEquals(HTTPStatus.FORBIDDEN, move.getStatus());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "move", "mary", "legacyWebDAV"));
+  }
+
+  @Test
+  public void testAPathWhoseSpaceCannotBeReadIsRefused() {
+    when(guard.getPathSpace(PROTECTED_PATH)).thenThrow(new IllegalStateException("unreadable"));
+
+    Response response = webDavService.propfind(REPO, PROTECTED, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    assertNull(response.getEntity());
+  }
+
+  @Test
+  public void testTheGuardIsNotAskedForAnAnonymousRequestRefusedFirst() {
+    ConversationState.setCurrent(null);
+    ExoFeatureService featureService = mock(ExoFeatureService.class);
+    when(featureService.isActiveFeature(anyString())).thenReturn(false);
+    setFieldQuietly("exoFeatureService", featureService);
+
+    assertNotEquals(HTTPStatus.OK, webDavService.propfind(REPO, PROTECTED, null, null, null).getStatus());
+    verifyNoInteractions(guard);
+  }
+
+  private HierarchicalProperty titleUpdate() {
+    HierarchicalProperty prop = new HierarchicalProperty(new QName("DAV:", "prop"));
+    prop.addChild(new HierarchicalProperty(new QName("http://www.exoplatform.com/jcr/exo/1.0", "title", "exo")));
+    HierarchicalProperty set = new HierarchicalProperty(new QName("DAV:", "set"));
+    set.addChild(prop);
+    HierarchicalProperty body = new HierarchicalProperty(new QName("DAV:", "propertyupdate"));
+    body.addChild(set);
+    return body;
+  }
+
+  private ExtendedNode node(String identifier) throws Exception {
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(node.isNode()).thenReturn(true);
+    when(node.getIdentifier()).thenReturn(identifier);
+    return node;
+  }
+
+  private void setField(String name, Object value) throws Exception {
+    Field field = WebDavServiceImpl.class.getDeclaredField(name);
+    field.setAccessible(true);
+    field.set(webDavService, value);
+  }
+
+  private void setFieldQuietly(String name, Object value) {
+    try {
+      setField(name, value);
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+  }
+}

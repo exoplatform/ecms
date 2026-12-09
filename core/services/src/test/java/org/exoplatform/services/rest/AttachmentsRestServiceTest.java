@@ -4,11 +4,14 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.download.DownloadService;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.service.AttachmentService;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
@@ -16,10 +19,13 @@ import java.util.List;
 
 import javax.ws.rs.core.Response;
 
+import io.meeds.social.space.security.SpaceSecurityAudit;
+
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
@@ -75,6 +81,31 @@ public class AttachmentsRestServiceTest {
     doThrow(new ObjectNotFoundException("missing")).when(attachmentService)
                                                    .updateEntityAttachments(5L, 1L, "task", List.of("1"));
     assertEquals(404, service.updateAttachmentsLinkedToContext(1L, "task", List.of("1")).getStatus());
+  }
+
+  /**
+   * A move "Keep documents inside the space" refuses answers 403 with the
+   * rule's code, and is logged once on the REST channel
+   */
+  @Test
+  public void moveAttachmentRefusedByTheSpaceSettingsAnswersItsCode() throws Exception {
+    AttachmentsRestService service = spy(attachmentsRestService);
+    doReturn(5L).when(service).getCurrentUserIdentityId();
+    org.exoplatform.services.security.Identity user = new org.exoplatform.services.security.Identity("mary");
+    doReturn(user).when(service).getCurrentUserIdentity();
+    DocumentKeptInsideRefusedException refusal = new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                                                         7L,
+                                                                                         "doc1",
+                                                                                         DocumentSpaceGuard.MOVE_ATTACHMENT_ACTION);
+    doThrow(refusal).when(attachmentService).moveAttachmentToNewPath(5L, "doc1", "sales", "folder", "task", 1L);
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = service.moveAttachmentToNewPath("folder", "sales", "task", 1L, "doc1");
+
+      assertEquals(403, response.getStatus());
+      assertEquals(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT, response.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L, "doc1", "moveAttachment", "mary", "REST"));
+    }
   }
 
   @Test

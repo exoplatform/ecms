@@ -68,6 +68,7 @@ import org.exoplatform.services.cms.documents.security.DocumentSpaceGuardReposit
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuardTest;
 import org.exoplatform.services.cms.webdav.WebDavServiceImplAccessListTest;
 import org.exoplatform.services.cms.webdav.WebDavServiceImplArrivalTest;
+import org.exoplatform.services.cms.webdav.WebDavServiceImplKeptInsideTest;
 import org.exoplatform.services.ecm.dms.cms.TestCmsService;
 import org.exoplatform.services.ecm.dms.configuration.TestDMSConfigurationService;
 import org.exoplatform.services.ecm.dms.documents.TestTrashService;
@@ -160,7 +161,8 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   DocumentArrivalRepositoryTest.class,
   UpdateContentPermissionsListenerGrantTest.class,
   WebDavServiceImplAccessListTest.class,
-  WebDavServiceImplArrivalTest.class
+  WebDavServiceImplArrivalTest.class,
+  WebDavServiceImplKeptInsideTest.class
 })
 @ConfigTestCase(BaseWCMTestCase.class)
 public class BaseWCMTestSuite extends BaseExoContainerTestSuite {
