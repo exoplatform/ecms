@@ -24,6 +24,7 @@ import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -53,6 +54,8 @@ import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
+
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 /**
  * Pins the attachments move into a folder: it adds to the folder only when the
@@ -156,6 +159,24 @@ public class AttachmentMoveTest {
                             () -> attachmentService.moveAttachmentToNewPath(1L, ATTACHMENT_ID, "sales", "folder", "task", 2L)));
     verify(session, never()).move(anyString(), anyString());
     verify(session, never()).save();
+  }
+
+  /**
+   * Any refusal of a space's security settings reaches the caller as it is,
+   * never wrapped by the move's catch-all
+   */
+  @Test
+  public void testAnyRefusalOfTheSpaceSettingsReachesTheCallerAsItIs() throws Exception {
+    SpaceSecurityRefusedException refusal = new SpaceSecurityRefusedException("documents.space.keptInside.attach");
+    // another rule of the space's settings, refusing inside the move as the kept-inside one does
+    doAnswer(invocation -> {
+      throw refusal;
+    }).when(guard).checkCanLeaveSpace(attachment, destination, DocumentSpaceGuard.MOVE_ATTACHMENT_ACTION);
+
+    assertSame(refusal,
+               assertThrows(SpaceSecurityRefusedException.class,
+                            () -> attachmentService.moveAttachmentToNewPath(1L, ATTACHMENT_ID, "sales", "folder", "task", 2L)));
+    verify(session, never()).move(anyString(), anyString());
   }
 
   private void assertRefused() throws Exception {

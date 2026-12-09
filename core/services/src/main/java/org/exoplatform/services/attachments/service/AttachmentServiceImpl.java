@@ -26,6 +26,7 @@ import javax.jcr.*;
 import org.apache.commons.lang3.StringUtils;
 
 import io.meeds.portal.plugin.AclPlugin;
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.container.ExoContainerContext;
@@ -40,7 +41,6 @@ import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.cms.documents.DocumentService;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
-import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
@@ -532,7 +532,7 @@ public class AttachmentServiceImpl implements AttachmentService {
                                               Utils.getCurrentWorkspace(repositoryService),
                                               session,
                                               attachmentId);
-    } catch (DocumentKeptInsideRefusedException e) {
+    } catch (SpaceSecurityRefusedException e) {
       throw e;
     } catch (Exception e) {
       throw new IllegalStateException("Error while trying to move attachment node with id " + attachmentId + " to the new path "

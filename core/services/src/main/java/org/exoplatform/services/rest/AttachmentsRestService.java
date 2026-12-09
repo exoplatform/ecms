@@ -36,6 +36,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
@@ -396,8 +397,10 @@ public class AttachmentsRestService implements ResourceContainer {
                                                                         entityType,
                                                                         entityId);
       return Response.ok(EntityBuilder.fromAttachment(identityManager, attachment)).build();
-    } catch (DocumentKeptInsideRefusedException e) {
-      e.audit(getCurrentUserIdentity().getUserId(), REST_CHANNEL);
+    } catch (SpaceSecurityRefusedException e) {
+      if (e instanceof DocumentKeptInsideRefusedException refusal) {
+        refusal.audit(getCurrentUserIdentity().getUserId(), REST_CHANNEL);
+      }
       return Response.status(Status.FORBIDDEN).entity(e.getMessageCode()).build();
     } catch (Exception e) {
       LOG.error("Error when trying to move attachment with id {} to new destination path {} ", attachmentId, newPath, e);

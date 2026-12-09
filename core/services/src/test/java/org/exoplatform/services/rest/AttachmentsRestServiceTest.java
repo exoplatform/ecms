@@ -20,6 +20,7 @@ import java.util.List;
 import javax.ws.rs.core.Response;
 
 import io.meeds.social.space.security.SpaceSecurityAudit;
+import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -105,6 +106,26 @@ public class AttachmentsRestServiceTest {
       assertEquals(403, response.getStatus());
       assertEquals(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT, response.getEntity());
       audit.verify(() -> SpaceSecurityAudit.actionRefused(7L, "doc1", "moveAttachment", "mary", "REST"));
+    }
+  }
+
+  /**
+   * Any refusal of a space's security settings answers 403 with its code; only
+   * a refusal carrying its audit fields is logged
+   */
+  @Test
+  public void moveAttachmentRefusedByAnotherSpaceRuleAnswersItsCode() throws Exception {
+    AttachmentsRestService service = spy(attachmentsRestService);
+    doReturn(5L).when(service).getCurrentUserIdentityId();
+    doThrow(new SpaceSecurityRefusedException("documents.space.keptInside.attach")).when(attachmentService)
+                                                                                    .moveAttachmentToNewPath(5L, "doc1", "sales", "folder", "task", 1L);
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response response = service.moveAttachmentToNewPath("folder", "sales", "task", 1L, "doc1");
+
+      assertEquals(403, response.getStatus());
+      assertEquals("documents.space.keptInside.attach", response.getEntity());
+      audit.verifyNoInteractions();
     }
   }
 
