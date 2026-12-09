@@ -212,8 +212,9 @@ public class DocumentSpaceGuard {
    * @param destination the folder it goes to; null when it cannot be read
    * @param action the operation, reported when the refusal is logged
    * @throws DocumentKeptInsideRefusedException when the operation leaves a
-   *           space keeping its documents inside, carrying the source's
-   *           identifier
+   *           space keeping its documents inside, carrying the identifier of
+   *           the document decided, a symlink's target's
+   *           ({@link #getDocumentIdentifier})
    * @throws RepositoryException when the source's space cannot be read
    */
   public void checkCanLeaveSpace(Node source, Node destination, String action) throws DocumentKeptInsideRefusedException,
@@ -222,9 +223,31 @@ public class DocumentSpaceGuard {
     if (space != null) {
       throw new DocumentKeptInsideRefusedException(KEPT_INSIDE_COPY_MOVE_SHORTCUT,
                                                    space.getSpaceId(),
-                                                   ((ExtendedNode) source).getIdentifier(),
+                                                   getDocumentIdentifier(source),
                                                    action);
     }
+  }
+
+  /**
+   * Names the document a decision on a node is about, as
+   * {@link #getDocumentSpace} resolves it for a symlink: its target, read
+   * through a system session. A refusal is logged with this identifier, next
+   * to the space it names.
+   *
+   * @param node a document, a folder or a symlink
+   * @return the target's identifier for a symlink, the node's own otherwise or
+   *         when the target cannot be read
+   * @throws RepositoryException when the node's own identifier cannot be read
+   */
+  public String getDocumentIdentifier(Node node) throws RepositoryException {
+    if (linkManager.isLink(node)) {
+      try {
+        return ((ExtendedNode) linkManager.getTarget(node, true)).getIdentifier();
+      } catch (RepositoryException e) {
+        LOG.debug("The target of a symlink could not be read: it is named by its own identifier", e);
+      }
+    }
+    return ((ExtendedNode) node).getIdentifier();
   }
 
   /**

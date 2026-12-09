@@ -32,6 +32,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -43,6 +44,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import javax.jcr.AccessDeniedException;
+import javax.jcr.ItemNotFoundException;
 import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Workspace;
@@ -131,6 +133,7 @@ public class WebDavServiceImplKeptInsideTest {
     space.setId(5L);
     guard = mock(DocumentSpaceGuard.class);
     doReturn(guard).when(webDavService).getDocumentSpaceGuard();
+    when(guard.getDocumentIdentifier(any())).thenAnswer(invocation -> ((ExtendedNode) invocation.getArgument(0)).getIdentifier());
     when(guard.getPathSpace(PROTECTED_PATH)).thenReturn(space);
     when(guard.isDocumentsKeptInside(space)).thenReturn(true);
     ConversationState.setCurrent(new ConversationState(new Identity("mary")));
@@ -151,7 +154,7 @@ public class WebDavServiceImplKeptInsideTest {
     methods.put("lock", () -> webDavService.lock(REPO, PROTECTED, null, null, null, null));
     methods.put("unlock", () -> webDavService.unlock(REPO, PROTECTED, null, null));
     methods.put("options", () -> webDavService.options(PROTECTED));
-    methods.put("order", () -> webDavService.order(REPO, PROTECTED, null, null, null, null));
+    methods.put("orderpatch", () -> webDavService.order(REPO, PROTECTED, null, null, null, null));
     methods.put("propfind", () -> webDavService.propfind(REPO, PROTECTED, null, null, null));
     methods.put("proppatch", () -> webDavService.proppatch(REPO, PROTECTED, null, null, null, null));
     methods.put("put", () -> webDavService.put(REPO, PROTECTED, null, null, null, null, null, null, null, null, null));
@@ -225,8 +228,8 @@ public class WebDavServiceImplKeptInsideTest {
     String cleanedName = Utils.cleanName("report:1.docx");
     assertNotEquals("report:1.docx", cleanedName);
     ExtendedNode link = node("linkTargetId");
-    when(nodeFinder.getItem("collaboration", folder + "report:1.docx", true)).thenThrow(new PathNotFoundException("raw"));
-    when(nodeFinder.getItem("collaboration", folder + cleanedName, true)).thenReturn(link);
+    when(nodeFinder.getItem("collaboration", folder + "report:1.docx", false)).thenThrow(new PathNotFoundException("raw"));
+    when(nodeFinder.getItem("collaboration", folder + cleanedName, false)).thenReturn(link);
     when(guard.getDocumentSpace(link)).thenReturn(space);
 
     Response response = webDavService.propfind(REPO, "collaboration" + folder + "report:1.docx", null, null, null);
@@ -246,8 +249,8 @@ public class WebDavServiceImplKeptInsideTest {
   public void testANameIsDecidedInItsEscapedFormAsTheMethodsResolveIt() throws Exception {
     String folder = "/Users/m___/ma___/mar___/mary/Private/Documents/Shared/";
     ExtendedNode link = node("linkTargetId");
-    when(nodeFinder.getItem("collaboration", folder + "rapport d'activite.docx", true)).thenThrow(new PathNotFoundException("raw"));
-    when(nodeFinder.getItem("collaboration", folder + "rapport d%27activite.docx", true)).thenReturn(link);
+    when(nodeFinder.getItem("collaboration", folder + "rapport d'activite.docx", false)).thenThrow(new PathNotFoundException("raw"));
+    when(nodeFinder.getItem("collaboration", folder + "rapport d%27activite.docx", false)).thenReturn(link);
     when(guard.getDocumentSpace(link)).thenReturn(space);
 
     Response response = webDavService.move(REPO, "collaboration" + folder + "rapport d'activite.docx", null, null, null, null, null, null, null);
@@ -265,13 +268,124 @@ public class WebDavServiceImplKeptInsideTest {
     String documents = "/Users/m___/ma___/mar___/mary/Private/Documents/";
     ExtendedNode linkedFolder = node("folderId");
     when(nodeFinder.getItem(anyString(), anyString(), anyBoolean())).thenThrow(new PathNotFoundException("none"));
-    doReturn(linkedFolder).when(nodeFinder).getItem("collaboration", documents + "v1.R%26D", true);
+    doReturn(linkedFolder).when(nodeFinder).getItem("collaboration", documents + "v1.R%26D", false);
     when(guard.getDocumentSpace(linkedFolder)).thenReturn(space);
 
     Response response = webDavService.put(REPO, "collaboration" + documents + "v1.R&D/new.txt", null, null, null, null, null, null, null, null, null);
 
     assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
     audit.verify(() -> SpaceSecurityAudit.actionRefused(eq(5L), isNull(), eq("put"), eq("mary"), eq("legacyWebDAV")));
+  }
+
+  /**
+   * A final link is read as itself and decided as its target by the guard,
+   * which reads it through its own session: a COPY of a personal shortcut to
+   * a document of the space is refused even when the user cannot read the
+   * target any more
+   */
+  @Test
+  public void testACopyOfALinkWhoseTargetTheUserCannotReadIsDecidedAsItsTarget() throws Exception {
+    ExtendedNode link = node("linkId");
+    when(nodeFinder.getItem("collaboration", PERSONAL_PATH, true)).thenThrow(new AccessDeniedException("target"));
+    when(nodeFinder.getItem("collaboration", PERSONAL_PATH, false)).thenReturn(link);
+    when(guard.getDocumentSpace(link)).thenReturn(space);
+    when(guard.getDocumentIdentifier(link)).thenReturn("targetId");
+
+    Response response = webDavService.copy(REPO, PERSONAL, null, null, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "targetId", "copy", "mary", "legacyWebDAV"));
+  }
+
+  /**
+   * The legacy DELETE acts on a link's target too (its activity, the other
+   * links to it): a DELETE of a personal shortcut to a document of the space
+   * is decided as that document
+   */
+  @Test
+  public void testADeleteOfALinkIsDecidedAsItsTarget() throws Exception {
+    ExtendedNode link = node("linkId");
+    when(link.getPath()).thenReturn(PERSONAL_PATH);
+    when(nodeFinder.getItem("collaboration", PERSONAL_PATH, false)).thenReturn(link);
+    when(guard.getDocumentSpace(link)).thenReturn(space);
+    when(guard.getDocumentIdentifier(link)).thenReturn("targetId");
+
+    Response response = webDavService.delete(REPO, PERSONAL, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "targetId", "delete", "mary", "legacyWebDAV"));
+  }
+
+  /**
+   * A link whose target is gone is decided by its own path: a dead shortcut
+   * outside every protected drive, named by a path outside them, is not
+   * refused
+   */
+  @Test
+  public void testALinkWhoseTargetIsGoneIsDecidedByItsOwnPath() throws Exception {
+    ExtendedNode link = node("linkId");
+    when(link.getPath()).thenReturn(PERSONAL_PATH);
+    when(nodeFinder.getItem("collaboration", PERSONAL_PATH, false)).thenReturn(link);
+    when(guard.getDocumentSpace(link)).thenThrow(new ItemNotFoundException("target gone"));
+    Response applied = Response.ok().build();
+    doReturn(applied).when(webDavService).proppatchProperties(any(), any(), any(), any(), any(), any());
+
+    assertSame(applied, webDavService.proppatch(REPO, PERSONAL, null, null, null, titleUpdate()));
+  }
+
+  /**
+   * A link whose target is gone is decided by its own path: one stored in the
+   * drive of a space that keeps its documents inside, reached through a
+   * folder shortcut, is refused
+   */
+  @Test
+  public void testALinkWhoseTargetIsGoneStoredInTheSpaceIsRefused() throws Exception {
+    ExtendedNode link = node("deadLinkId");
+    when(link.getPath()).thenReturn("/Groups/spaces/team/Documents/dead.docx");
+    when(nodeFinder.getItem("collaboration", PERSONAL_PATH, false)).thenReturn(link);
+    when(guard.getDocumentSpace(link)).thenThrow(new ItemNotFoundException("target gone"));
+    when(guard.getPathSpace("/Groups/spaces/team/Documents/dead.docx")).thenReturn(space);
+
+    Response response = webDavService.proppatch(REPO, PERSONAL, null, null, null, titleUpdate());
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+  }
+
+  /**
+   * A path refused by its drive names the node at that path, a link itself:
+   * its target may lie in another drive, which is no document of the space
+   */
+  @Test
+  public void testARefusalByThePathNamesTheNodeAtThePath() throws Exception {
+    ExtendedNode link = node("linkInTheSpaceId");
+    when(nodeFinder.getItem("collaboration", PROTECTED_PATH, false)).thenReturn(link);
+    when(guard.getDocumentIdentifier(link)).thenReturn("targetElsewhereId");
+
+    Response response = webDavService.propfind(REPO, PROTECTED, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "linkInTheSpaceId", "propfind", "mary", "legacyWebDAV"));
+  }
+
+  /**
+   * TR-P2: a space's settings are read once per check, whatever the number of
+   * paths and nodes of the request that lie in it (jcr's DELETE of a COPY's
+   * destination is a check of its own)
+   */
+  @Test
+  public void testEachSpaceIsDecidedOncePerCheck() throws Exception {
+    when(guard.isDocumentsKeptInside(space)).thenReturn(false);
+    when(guard.getDocumentSpace(document)).thenReturn(space);
+    when(guard.getPathSpace("/Groups/spaces/team/Documents/copy.docx")).thenReturn(space);
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/team/Documents/copy.docx";
+
+    try {
+      webDavService.copy(REPO, PROTECTED, destination, null, null, null, null, null, null);
+    } catch (NullPointerException e) {
+      // the allowed copy goes on past the check, into a request these mocks do not build
+    }
+
+    verify(guard, times(1)).isDocumentsKeptInside(space);
   }
 
   @Test
@@ -307,10 +421,10 @@ public class WebDavServiceImplKeptInsideTest {
   @Test
   public void testAPathNotWrittenYetIsDecidedByItsNearestFolder() throws Exception {
     ExtendedNode folder = node("folderId");
-    when(nodeFinder.getItem("collaboration", PERSONAL_PATH, true)).thenThrow(new PathNotFoundException(PERSONAL_PATH));
-    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___/mary/Private", true)).thenThrow(new AccessDeniedException());
-    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___/mary", true)).thenThrow(new RepositoryException("unresolved"));
-    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___", true)).thenReturn(folder);
+    when(nodeFinder.getItem("collaboration", PERSONAL_PATH, false)).thenThrow(new PathNotFoundException(PERSONAL_PATH));
+    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___/mary/Private", false)).thenThrow(new AccessDeniedException());
+    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___/mary", false)).thenThrow(new RepositoryException("unresolved"));
+    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___", false)).thenReturn(folder);
     when(guard.getDocumentSpace(folder)).thenReturn(space);
 
     Response response = webDavService.put(REPO, PERSONAL, null, null, null, null, null, null, null, null, null);
@@ -327,14 +441,38 @@ public class WebDavServiceImplKeptInsideTest {
   public void testACopyIntoALinkToAFolderOfASpaceKeepingItsDocumentsInsideIsRefused() throws Exception {
     String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/sales/Documents/link/copy.docx";
     ExtendedNode linkedFolder = node("folderId");
-    when(nodeFinder.getItem("collaboration", "/Groups/spaces/sales/Documents/link", true)).thenReturn(linkedFolder);
+    when(nodeFinder.getItem("collaboration", "/Groups/spaces/sales/Documents/link", false)).thenReturn(linkedFolder);
     when(guard.getDocumentSpace(linkedFolder)).thenReturn(space);
 
     Response response = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
 
     assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
-    verify(nodeFinder, never()).getItem("collaboration", "/Groups/spaces/sales/Documents/link/copy.docx", true);
+    verify(nodeFinder, never()).getItem(eq("collaboration"), eq("/Groups/spaces/sales/Documents/link/copy.docx"), anyBoolean());
     audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
+  }
+
+  /**
+   * Each space of a check is decided on its own: a COPY from a folder of a
+   * space that does not keep its documents inside into the drive of one that
+   * does is refused, each space's settings read once
+   */
+  @Test
+  public void testEachSpaceOfACheckIsDecidedOnItsOwn() throws Exception {
+    Space openSpace = new Space();
+    openSpace.setId(6L);
+    String source = "collaboration/Groups/spaces/open/Documents/report.docx";
+    when(guard.getPathSpace("/Groups/spaces/open/Documents/report.docx")).thenReturn(openSpace);
+    when(guard.getDocumentSpace(document)).thenReturn(openSpace);
+    when(guard.isDocumentsKeptInside(openSpace)).thenReturn(false);
+    when(guard.getPathSpace("/Groups/spaces/team/Documents/copy.docx")).thenReturn(space);
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Groups/spaces/team/Documents/copy.docx";
+
+    Response response = webDavService.copy(REPO, source, destination, null, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    assertEquals(CODE, response.getEntity());
+    verify(guard, times(1)).isDocumentsKeptInside(openSpace);
+    verify(guard, times(1)).isDocumentsKeptInside(space);
   }
 
   @Test

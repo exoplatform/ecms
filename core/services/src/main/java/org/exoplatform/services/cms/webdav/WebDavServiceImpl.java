@@ -23,6 +23,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.GregorianCalendar;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -603,7 +604,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
-    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "order");
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "orderpatch");
     if (keptInsideResponse != null) {
       return keptInsideResponse;
     }
@@ -1668,16 +1669,24 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   /**
    * Refuses, under "Keep documents inside the space", every method but GET and
    * HEAD on a path of a space that keeps its documents inside: a path in its
-   * drive, or one whose node, a link followed to its target, belongs to it. A
-   * path not written yet is decided by its nearest existing folder. A COPY or
+   * drive, or one whose node, a link decided as its target as the guard reads
+   * it through its own session, belongs to it: DELETE included, which acts on
+   * a link's target too (its activity, the other links to it). A link whose
+   * target is gone is decided by its own path; what the method then does with
+   * it is unchanged. A path not written yet is
+   * decided by its nearest existing folder. A COPY or
    * a MOVE is refused as well when its destination lies in such a space, the
    * destination decided by the folder it lands in. A path is read as the
    * methods resolve it: in its own form, then, when that names nothing, with
    * its illegal characters escaped, as convertRepoPath and PUT read it, at
-   * each level of the nearest-folder walk too. The refusal is logged with the
-   * node the request names, when it exists. A path that cannot be resolved
-   * through its links is decided by itself, where the repository then writes;
-   * a space whose settings cannot be read refuses.
+   * each level of the nearest-folder walk too. Each space is decided once per
+   * check, across its path, node and destination; jcr's COPY and MOVE run a
+   * DELETE of their destination, which is checked on its own. The refusal is
+   * logged with the document decided, when it exists: the node at a path
+   * refused by its drive, a link's target for a link refused by its target.
+   * A path that
+   * cannot be resolved through its links is decided by itself, where the
+   * repository then writes; a space whose settings cannot be read refuses.
    *
    * @param repoPath the request's path; PROPFIND, which reads its path with
    *          its name cleaned, passes the cleaned path. PUT and MKCOL, which
@@ -1689,16 +1698,29 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    */
   private Response denyKeptInsideAccessIfNeeded(String repoPath, String destinationRepoPath, String action) {
     try {
+      DocumentSpaceGuard guard = getDocumentSpaceGuard();
+      Map<Long, Boolean> keptInside = new HashMap<>();
       Node node = readNode(repoPath);
-      Space space = getKeptInsideSpace(repoPath, node);
+      Space space = getPathKeptInsideSpace(guard, repoPath, keptInside);
+      boolean refusedByPath = space != null;
+      if (space == null) {
+        space = getNodeKeptInsideSpace(guard, repoPath, node, keptInside);
+      }
       if (space == null && destinationRepoPath != null) {
-        space = getKeptInsideSpace(destinationRepoPath, null);
+        space = getPathKeptInsideSpace(guard, destinationRepoPath, keptInside);
+        if (space == null) {
+          space = getNodeKeptInsideSpace(guard, destinationRepoPath, null, keptInside);
+        }
       }
       if (space == null) {
         return null;
       }
+      String documentId = null;
+      if (node != null) {
+        documentId = refusedByPath ? ((ExtendedNode) node).getIdentifier() : guard.getDocumentIdentifier(node);
+      }
       SpaceSecurityAudit.actionRefused(space.getSpaceId(),
-                                       node == null ? null : ((ExtendedNode) node).getIdentifier(),
+                                       documentId,
                                        action,
                                        getCurrentUser(),
                                        LEGACY_WEBDAV_CHANNEL);
@@ -1711,19 +1733,42 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
 
   /**
    * @return the space keeping its documents inside whose drive holds the
-   *         path, or which its node, or the nearest existing folder above a
-   *         path not written yet, belongs to; null when there is none
+   *         path, null when there is none
    */
-  private Space getKeptInsideSpace(String repoPath, Node node) throws RepositoryException {
-    DocumentSpaceGuard guard = getDocumentSpaceGuard();
-    String path = path(normalizePath(repoPath));
-    Space space = guard.getPathSpace(path);
-    if (space != null && guard.isDocumentsKeptInside(space)) {
-      return space;
-    }
+  private Space getPathKeptInsideSpace(DocumentSpaceGuard guard, String repoPath, Map<Long, Boolean> keptInside) {
+    Space space = guard.getPathSpace(path(normalizePath(repoPath)));
+    return isKeptInside(guard, space, keptInside) ? space : null;
+  }
+
+  /**
+   * @return the space keeping its documents inside that the path's node, or
+   *         the nearest existing folder above a path not written yet, belongs
+   *         to, a link decided as its target; null when there is none
+   */
+  private Space getNodeKeptInsideSpace(DocumentSpaceGuard guard,
+                                       String repoPath,
+                                       Node node,
+                                       Map<Long, Boolean> keptInside) throws RepositoryException {
     Node decidingNode = node == null ? readNearestFolder(repoPath) : node;
-    space = decidingNode == null ? null : guard.getDocumentSpace(decidingNode);
-    return space != null && guard.isDocumentsKeptInside(space) ? space : null;
+    Space space = decidingNode == null ? null : getNodeSpace(guard, decidingNode);
+    return isKeptInside(guard, space, keptInside) ? space : null;
+  }
+
+  /**
+   * @return the space of a node, a link decided as its target; a link whose
+   *         target is gone decided by its own path
+   */
+  private Space getNodeSpace(DocumentSpaceGuard guard, Node node) throws RepositoryException {
+    try {
+      return guard.getDocumentSpace(node);
+    } catch (ItemNotFoundException e) {
+      LOG.debug("WebDAV node {} points to an item that is gone: decided by its own path", node.getPath(), e);
+      return guard.getPathSpace(node.getPath());
+    }
+  }
+
+  private boolean isKeptInside(DocumentSpaceGuard guard, Space space, Map<Long, Boolean> keptInside) {
+    return space != null && keptInside.computeIfAbsent(space.getSpaceId(), spaceId -> guard.isDocumentsKeptInside(space));
   }
 
   /**
@@ -1763,14 +1808,15 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   /**
-   * @return the node at the path, a link followed to its target, read through
-   *         the user's session: a property's node for a property's path, null
-   *         when nothing the user may read lies there, or when the path cannot
-   *         be resolved
+   * @return the node at the path, read through the user's session, the links
+   *         on its way followed and a final link read as itself, which the
+   *         guard decides as its target through its own session: a property's
+   *         node for a property's path, null when nothing the user may read
+   *         lies there, or when the path cannot be resolved
    */
   private Node readNode(String workspace, String path) {
     try {
-      Item item = nodeFinder.getItem(workspace, path, true);
+      Item item = nodeFinder.getItem(workspace, path, false);
       return item.isNode() ? (Node) item : item.getParent();
     } catch (RepositoryException e) {
       LOG.debug("WebDAV path {} not resolved: decided by its folder", path, e);

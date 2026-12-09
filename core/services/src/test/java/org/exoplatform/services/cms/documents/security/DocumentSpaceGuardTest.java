@@ -489,6 +489,31 @@ public class DocumentSpaceGuardTest {
     audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "id", "moveAttachment", "mary", "REST"));
   }
 
+  /**
+   * A shortcut is decided as its target and named by its target's identifier,
+   * so the refusal's line pairs the document with the space it names; a
+   * target that cannot be read leaves the shortcut named by its own
+   */
+  @Test
+  public void testALeavingShortcutIsRefusedWithItsTargetsIdentifier() throws Exception {
+    keepDocumentsInside(true);
+    ExtendedNode shortcut = node("/Users/m___/ma___/mar___/mary/Private/a.docx");
+    ExtendedNode target = node(DOCUMENT_PATH);
+    when(target.getIdentifier()).thenReturn("targetId");
+    when(linkManager.isLink(shortcut)).thenReturn(true);
+    when(linkManager.getTarget(shortcut, true)).thenReturn(target);
+    ExtendedNode destination = node("/Groups/spaces/sales/Documents");
+
+    DocumentKeptInsideRefusedException refusal = assertThrows(DocumentKeptInsideRefusedException.class,
+                                                              () -> guard.checkCanLeaveSpace(shortcut, destination, "copy"));
+    assertEquals("targetId", refusal.getDocumentId());
+
+    ExtendedNode deadShortcut = node("/Users/m___/ma___/mar___/mary/Private/b.docx");
+    when(linkManager.isLink(deadShortcut)).thenReturn(true);
+    when(linkManager.getTarget(deadShortcut, true)).thenThrow(new javax.jcr.ItemNotFoundException("gone"));
+    assertEquals("id", guard.getDocumentIdentifier(deadShortcut));
+  }
+
   @Test
   public void testAnInsideCopyIsNotRefused() throws Exception {
     keepDocumentsInside(true);
