@@ -609,6 +609,22 @@ public class WebDavServiceImplKeptInsideTest {
     audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
   }
 
+  /**
+   * A Destination whose escape cannot be read is read as sent: a COPY into a
+   * protected drive is still refused with its code and logged
+   */
+  @Test
+  public void testACopyWhoseDestinationEscapeCannotBeReadIsReadAsSent() throws Exception {
+    when(guard.getPathSpace(startsWith(TEAM_DOCUMENTS + "/"))).thenReturn(space);
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration" + TEAM_DOCUMENTS + "/50%.docx";
+
+    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, copy.getStatus());
+    assertEquals(CODE, copy.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
+  }
+
   @Test
   public void testAMethodGoesOnOutsideEverySpace() throws Exception {
     Response applied = Response.ok().build();

@@ -355,7 +355,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       return restrictedDestinationAccessResponse;
     }
     String relativeDestination = destinationHeader == null ? null
-                                                           : getRelativeDestination(uriInfo.getPath(), repoName, destinationHeader);
+                                                           : readRelativeDestination(uriInfo.getPath(), repoName, destinationHeader);
     String destinationRepoPath = relativeDestination == null ? getDestinationRepoPath(repoName, destinationHeader)
                                                              : normalizePath(relativeDestination);
     Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath,
@@ -2279,6 +2279,22 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     String serverURI = baseURI + "/jcr/" + repoName;
     String destination = TextUtil.unescape(destinationHeader, '%');
     return destination.startsWith(serverURI) ? destination.substring(serverURI.length() + 1) : null;
+  }
+
+  /**
+   * @return the destination {@link #getRelativeDestination} reads, null for a
+   *         Destination it cannot parse (an escape it cannot read, nothing
+   *         after the repository), which the check then reads as sent, as it
+   *         reads any other Destination; the copy's own rewrite then fails on
+   *         it as before, writing nothing
+   */
+  private String readRelativeDestination(String baseURI, String repoName, String destinationHeader) {
+    try {
+      return getRelativeDestination(baseURI, repoName, destinationHeader);
+    } catch (RuntimeException e) {
+      LOG.debug("Destination {} read as sent", destinationHeader, e);
+      return null;
+    }
   }
 
   /**
