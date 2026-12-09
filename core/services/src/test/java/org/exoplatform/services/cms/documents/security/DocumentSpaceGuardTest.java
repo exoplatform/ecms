@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -376,6 +377,154 @@ public class DocumentSpaceGuardTest {
     when(spaceSecurityService.getSettings(5L)).thenThrow(new ObjectNotFoundException("gone"));
 
     assertFalse(guard.canManageAccess(node(DOCUMENT_PATH), "root", "legacyWebDAV"));
+  }
+
+  @Test
+  public void testTheSpaceOfAPathIsReadFromItsSegmentsWithoutANode() {
+    assertEquals(space, guard.getPathSpace("/Groups/spaces/marketing/Documents/new.docx"));
+    assertNull(guard.getPathSpace("/Groups/spaces/"));
+    assertNull(guard.getPathSpace("/Users/m___/ma___/mar___/mary/Private/new.docx"));
+    assertNull(guard.getPathSpace(null));
+  }
+
+  @Test
+  public void testKeepingDocumentsInsideIsReadFromTheCommittedSettingsAndFailsClosed() throws Exception {
+    SpaceSecuritySettings settings = new SpaceSecuritySettings(false, false, true);
+    when(spaceSecurityService.getSettings(5L)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(false, true);
+    assertFalse(guard.isDocumentsKeptInside(space));
+    assertTrue(guard.isDocumentsKeptInside(space));
+
+    doThrow(new ObjectNotFoundException("gone")).when(spaceSecurityService).getSettings(5L);
+    assertTrue(guard.isDocumentsKeptInside(space));
+
+    doThrow(new IllegalStateException("unreadable")).when(spaceSecurityService).getSettings(5L);
+    assertTrue(guard.isDocumentsKeptInside(space));
+    verify(spaceSecurityService, never()).getDisplaySettings(any());
+  }
+
+  /**
+   * Another space, a sub-space (a group of its own), a personal drive, a
+   * folder of no space, and a destination that cannot be read are outside the
+   * space; nobody is exempt, since the decision reads no user
+   */
+  @Test
+  public void testACopyLeavingASpaceThatKeepsItsDocumentsInsideIsRefused() throws Exception {
+    keepDocumentsInside(true);
+    Space subSpace = new Space();
+    subSpace.setId(6L);
+    when(spaceService.getSpaceByGroupId("/spaces/marketing_team")).thenReturn(subSpace);
+    ExtendedNode unreadable = node("/Groups/spaces/marketing/Documents/folder");
+    when(unreadable.getPath()).thenThrow(new AccessDeniedException("unreadable"));
+
+    for (ExtendedNode destination : new ExtendedNode[] { node("/Groups/spaces/sales/Documents/folder"),
+                                                          node("/Groups/spaces/marketing_team/Documents"),
+                                                          node("/Users/m___/ma___/mar___/mary/Private/folder"),
+                                                          node("/Groups/platform/users/Documents"),
+                                                          unreadable,
+                                                          null }) {
+      assertEquals(space, guard.getLeftKeptInsideSpace(node(DOCUMENT_PATH), destination));
+    }
+    verify(spaceSecurityService, never()).canManageDocumentsAccess(any(), any(), any());
+    verify(spaceSecurityService, never()).canManageSpace(any(), any());
+  }
+
+  @Test
+  public void testACopyInsideTheSpaceIsAllowed() throws Exception {
+    keepDocumentsInside(true);
+    assertNull(guard.getLeftKeptInsideSpace(node(DOCUMENT_PATH), node("/Groups/spaces/marketing/Documents/folder")));
+  }
+
+  @Test
+  public void testACopyFromASpaceThatDoesNotKeepItsDocumentsInsideIsAllowed() throws Exception {
+    keepDocumentsInside(false);
+    ExtendedNode destination = node("/Groups/spaces/sales/Documents/folder");
+
+    assertNull(guard.getLeftKeptInsideSpace(node(DOCUMENT_PATH), destination));
+    verify(destination, never()).getPath();
+  }
+
+  @Test
+  public void testACopyOfADocumentOfNoSpaceIsAllowedWithoutReadingSettings() throws Exception {
+    assertNull(guard.getLeftKeptInsideSpace(node("/Users/m___/ma___/mar___/mary/Private/a.docx"),
+                                            node("/Groups/spaces/sales/Documents")));
+    verify(spaceSecurityService, never()).getSettings(anyLong());
+  }
+
+  /**
+   * A folder shortcut is decided as its target, and so is a shortcut copied
+   * or moved: a link elsewhere to a document of the space is that document
+   */
+  @Test
+  public void testShortcutsAreDecidedAsTheirTargets() throws Exception {
+    keepDocumentsInside(true);
+    ExtendedNode folderShortcut = node("/Groups/spaces/marketing/Documents/to-sales");
+    ExtendedNode salesFolder = node("/Groups/spaces/sales/Documents/folder");
+    when(linkManager.isLink(folderShortcut)).thenReturn(true);
+    when(linkManager.getTarget(folderShortcut, true)).thenReturn(salesFolder);
+    assertEquals(space, guard.getLeftKeptInsideSpace(node(DOCUMENT_PATH), folderShortcut));
+
+    ExtendedNode documentShortcut = node("/Users/m___/ma___/mar___/mary/Private/a.docx");
+    ExtendedNode target = node(DOCUMENT_PATH);
+    when(linkManager.isLink(documentShortcut)).thenReturn(true);
+    when(linkManager.getTarget(documentShortcut, true)).thenReturn(target);
+    assertEquals(space, guard.getLeftKeptInsideSpace(documentShortcut, node("/Users/m___/ma___/mar___/mary/Private")));
+  }
+
+  @Test
+  public void testALeavingCopyIsRefusedWithTheSourceIdentifier() throws Exception {
+    keepDocumentsInside(true);
+
+    DocumentKeptInsideRefusedException refusal =
+                                               assertThrows(DocumentKeptInsideRefusedException.class,
+                                                            () -> guard.checkCanLeaveSpace(node(DOCUMENT_PATH),
+                                                                                           node("/Groups/spaces/sales/Documents"),
+                                                                                           DocumentSpaceGuard.MOVE_ATTACHMENT_ACTION));
+    assertEquals(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT, refusal.getMessageCode());
+    assertEquals(5L, refusal.getSpaceId());
+    assertEquals("id", refusal.getDocumentId());
+    assertEquals("moveAttachment", refusal.getAction());
+
+    refusal.audit("mary", "REST");
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "id", "moveAttachment", "mary", "REST"));
+  }
+
+  /**
+   * A shortcut is decided as its target and named by its target's identifier,
+   * so the refusal's line pairs the document with the space it names; a
+   * target that cannot be read leaves the shortcut named by its own
+   */
+  @Test
+  public void testALeavingShortcutIsRefusedWithItsTargetsIdentifier() throws Exception {
+    keepDocumentsInside(true);
+    ExtendedNode shortcut = node("/Users/m___/ma___/mar___/mary/Private/a.docx");
+    ExtendedNode target = node(DOCUMENT_PATH);
+    when(target.getIdentifier()).thenReturn("targetId");
+    when(linkManager.isLink(shortcut)).thenReturn(true);
+    when(linkManager.getTarget(shortcut, true)).thenReturn(target);
+    ExtendedNode destination = node("/Groups/spaces/sales/Documents");
+
+    DocumentKeptInsideRefusedException refusal = assertThrows(DocumentKeptInsideRefusedException.class,
+                                                              () -> guard.checkCanLeaveSpace(shortcut, destination, "copy"));
+    assertEquals("targetId", refusal.getDocumentId());
+
+    ExtendedNode deadShortcut = node("/Users/m___/ma___/mar___/mary/Private/b.docx");
+    when(linkManager.isLink(deadShortcut)).thenReturn(true);
+    when(linkManager.getTarget(deadShortcut, true)).thenThrow(new javax.jcr.ItemNotFoundException("gone"));
+    assertEquals("id", guard.getDocumentIdentifier(deadShortcut));
+  }
+
+  @Test
+  public void testAnInsideCopyIsNotRefused() throws Exception {
+    keepDocumentsInside(true);
+    guard.checkCanLeaveSpace(node(DOCUMENT_PATH), node("/Groups/spaces/marketing/Documents"), "copy");
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
+
+  private void keepDocumentsInside(boolean keptInside) throws Exception {
+    SpaceSecuritySettings settings = new SpaceSecuritySettings(false, keptInside, true);
+    when(spaceSecurityService.getSettings(5L)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(keptInside);
   }
 
   private ExtendedNode nodeInWorkspace(String path) throws Exception {

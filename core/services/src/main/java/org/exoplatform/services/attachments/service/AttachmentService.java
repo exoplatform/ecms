@@ -142,7 +142,12 @@ public interface AttachmentService {
    * @param newPath the new destination path
    * @param entityType entity type
    * @param entityId entity id
-   * @throws IllegalAccessException when user is not allowed to access the entity
+   * @throws IllegalAccessException when the user may not edit the entity
+   * @throws io.meeds.social.space.security.exception.SpaceSecurityRefusedException
+   *           when a space's security settings refuse the move, its message
+   *           the refusal's code: a DocumentKeptInsideRefusedException when
+   *           the attachment's space keeps its documents inside and the
+   *           destination folder lies outside it
    */
   Attachment moveAttachmentToNewPath(long userIdentityId,
                                String attachmentId,
