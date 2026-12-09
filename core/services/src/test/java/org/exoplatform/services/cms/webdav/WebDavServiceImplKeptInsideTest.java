@@ -712,6 +712,23 @@ public class WebDavServiceImplKeptInsideTest {
   }
 
   /**
+   * A COPY to a folder outside every space whose Destination names a file
+   * with an escape the rewrite cannot read ("50%.docx") goes on to the
+   * repository's copy with its Destination as sent, as any other
+   */
+  @Test
+  public void testACopyWhoseDestinationTheRewriteCannotReadGoesOnAsSent() throws Exception {
+    Response applied = Response.ok().build();
+    doReturn(applied).when(webDavService).copyThroughJcr(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Users/m___/ma___/mar___/mary/Private/50%.docx";
+
+    webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
+
+    verify(webDavService).copyThroughJcr(eq(REPO), any(), eq(destination), any(), any(), any(), any(), any(), any());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
+
+  /**
    * A rewritable Destination is resolved once: the restriction checks the
    * very destination the copy then writes to
    */
