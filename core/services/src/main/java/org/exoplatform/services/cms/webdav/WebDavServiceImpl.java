@@ -360,8 +360,8 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (keptInsideResponse != null) {
       return keptInsideResponse;
     }
-    String realDestinationHeader = destinationHeader == null ? null
-                                                             : getRealDestinationHeader(uriInfo.getPath(), repoName, destinationHeader);
+    String realDestinationHeader = relativeDestination == null ? null
+                                                               : getRealDestinationHeader(uriInfo.getPath(), repoName, destinationHeader);
     if (realDestinationHeader != null) {
       destinationHeader = realDestinationHeader;
     }
@@ -1053,13 +1053,13 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       return restrictedFolderAccessResponse;
     }
 
-    Response restrictedDestinationAccessResponse = denyRestrictedDestinationAccessIfNeeded(repoName, destinationHeader);
-    if (restrictedDestinationAccessResponse != null) {
-      return restrictedDestinationAccessResponse;
-    }
     Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, getDestinationRepoPath(repoName, destinationHeader), "move");
     if (keptInsideResponse != null) {
       return keptInsideResponse;
+    }
+    Response restrictedDestinationAccessResponse = denyRestrictedDestinationAccessIfNeeded(repoName, destinationHeader);
+    if (restrictedDestinationAccessResponse != null) {
+      return restrictedDestinationAccessResponse;
     }
 
     String destHeader;
@@ -2291,9 +2291,9 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   /**
    * @return the destination {@link #getRelativeDestination} reads, null for a
    *         Destination it cannot parse (an escape it cannot read, nothing
-   *         after the repository), which the check then reads as sent, as it
-   *         reads any other Destination; the copy's own rewrite then fails on
-   *         it as before, writing nothing
+   *         after the repository), which the COPY then reads as sent, as any
+   *         other Destination, its checks included; only a Destination it
+   *         reads is rewritten
    */
   private String readRelativeDestination(String baseURI, String repoName, String destinationHeader) {
     try {

@@ -683,6 +683,35 @@ public class WebDavServiceImplKeptInsideTest {
   }
 
   /**
+   * With the legacy WebDAV restricted to the users' and the groups' folders, a
+   * COPY or a MOVE is answered by "Keep documents inside the space" first,
+   * then by the restriction: a document of a protected space sent to a site
+   * folder is refused with the code and logged by both methods, and a COPY
+   * to a site folder whose Destination escape cannot be read reaches the
+   * restriction
+   */
+  @Test
+  public void testACopyAndAMoveAreAnsweredInTheSameOrderWhileTheLegacyWebdavIsRestricted() throws Exception {
+    ExoFeatureService featureService = mock(ExoFeatureService.class);
+    when(featureService.isActiveFeature(anyString())).thenReturn(false);
+    setField("exoFeatureService", featureService);
+    String sites = "http://localhost:8080/rest/private/jcr/repository/collaboration/sites/intranet/documents/";
+
+    Response copy = webDavService.copy(REPO, PROTECTED, sites + "report.docx", null, null, null, null, uriInfo, null);
+    Response move = webDavService.move(REPO, PROTECTED, sites + "report.docx", null, null, null, null, uriInfo, null);
+    Response badEscape = webDavService.copy(REPO, PERSONAL, sites + "50%.docx", null, null, null, null, uriInfo, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, copy.getStatus());
+    assertEquals(CODE, copy.getEntity());
+    assertEquals(HTTPStatus.FORBIDDEN, move.getStatus());
+    assertEquals(CODE, move.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "move", "mary", "legacyWebDAV"));
+    assertEquals(HTTPStatus.FORBIDDEN, badEscape.getStatus());
+    assertNull(badEscape.getEntity());
+  }
+
+  /**
    * A rewritable Destination is resolved once: the restriction checks the
    * very destination the copy then writes to
    */
