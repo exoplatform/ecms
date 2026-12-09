@@ -549,6 +549,38 @@ public class WebDavServiceImplKeptInsideTest {
     audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
   }
 
+  /**
+   * A COPY of depth 0 creates its folder inside the destination: the
+   * destination itself decides it, so a user who reads, through a share, a
+   * folder of a protected drive and none of its parents is refused such a COPY
+   * into it, while a COPY of depth infinity there is decided by the folder
+   * above, which that user does not read, and gets the method's own answer
+   */
+  @Test
+  public void testACopyOfDepthZeroIsDecidedByTheDestinationItLandsIn() throws Exception {
+    when(guard.getPathSpace(startsWith(TEAM_DOCUMENTS + "/"))).thenReturn(space);
+    String sharedFolder = TEAM_DOCUMENTS + "/Projects/Shared";
+    when(nodeFinder.getItem(eq("collaboration"), startsWith("/Groups/spaces/team"), anyBoolean())).thenThrow(new PathNotFoundException("not found"));
+    ExtendedNode shared = node("sharedFolderId");
+    when(shared.getPath()).thenReturn(sharedFolder);
+    doReturn(shared).when(nodeFinder).getItem("collaboration", sharedFolder, false);
+    ExtendedNode spacesFolder = node("spacesFolderId");
+    when(spacesFolder.getPath()).thenReturn("/Groups/spaces");
+    doReturn(spacesFolder).when(nodeFinder).getItem("collaboration", "/Groups/spaces", false);
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration" + sharedFolder;
+
+    Response depthZero = webDavService.copy(REPO, PERSONAL, destination, null, null, "0", null, null, null);
+    try {
+      webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+    } catch (NullPointerException e) {
+      // the copy goes on past the check, into a request these mocks do not build
+    }
+
+    assertEquals(HTTPStatus.FORBIDDEN, depthZero.getStatus());
+    assertEquals(CODE, depthZero.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"), times(1));
+  }
+
   @Test
   public void testAMethodGoesOnOutsideEverySpace() throws Exception {
     Response applied = Response.ok().build();

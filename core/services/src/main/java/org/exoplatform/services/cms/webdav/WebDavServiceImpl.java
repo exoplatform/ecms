@@ -359,7 +359,9 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedDestinationAccessResponse != null) {
       return restrictedDestinationAccessResponse;
     }
-    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, getDestinationRepoPath(repoName, destinationHeader), "copy");
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath,
+                                                               getCopyLandingRepoPath(repoName, repoPath, destinationHeader, depthHeader),
+                                                               "copy");
     if (keptInsideResponse != null) {
       return keptInsideResponse;
     }
@@ -1681,7 +1683,9 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * it is unchanged. A path not written yet is
    * decided by its nearest existing folder. A COPY or
    * a MOVE is refused as well when its destination lies in such a space, the
-   * destination decided by the folder it lands in. A path is read as the
+   * destination decided by the folder it lands in: the destination's own
+   * folder, or, for a COPY of depth 0, the destination itself. A path is read
+   * as the
    * methods resolve it: in its own form, then, when that names nothing, with
    * its illegal characters escaped, as convertRepoPath and PUT read it, at
    * each level of the nearest-folder walk too. Each space is decided once per
@@ -1924,8 +1928,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       if (move || depth.getStringValue().equalsIgnoreCase(INFINITY_DEPTH)) {
         return new WebDavDestination(workspace, nodePath, parentPath(nodePath), true);
       } else if (depth.getIntValue() == 0) {
-        String sourceName = StringUtils.substringBefore(StringUtils.substringAfterLast(path(normalizePath(repoPath)), "/"), "[");
-        return new WebDavDestination(workspace, nodePath + "/" + sourceName, nodePath, false);
+        return new WebDavDestination(workspace, nodePath + "/" + getSourceName(repoPath), nodePath, false);
       } else {
         return null;
       }
@@ -2265,6 +2268,33 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
         && !StringUtils.startsWith(jcrPath, USERS_FOLDER_PATH + "/")
         && !StringUtils.equals(jcrPath, GROUPS_FOLDER_PATH)
         && !StringUtils.startsWith(jcrPath, GROUPS_FOLDER_PATH + "/");
+  }
+
+  /**
+   * @return the path where a COPY adds its node, read as
+   *         {@link #getDestination} reads it: the destination, or, for a COPY
+   *         of depth 0, which creates its folder inside the destination, a
+   *         name under it named after the source; the destination itself for
+   *         a Depth jcr refuses
+   */
+  private String getCopyLandingRepoPath(String repoName, String repoPath, String destinationHeader, String depthHeader) {
+    String destinationRepoPath = getDestinationRepoPath(repoName, destinationHeader);
+    if (destinationRepoPath == null) {
+      return null;
+    }
+    try {
+      Depth depth = new Depth(depthHeader);
+      if (!depth.getStringValue().equalsIgnoreCase(INFINITY_DEPTH) && depth.getIntValue() == 0) {
+        return destinationRepoPath + "/" + getSourceName(repoPath);
+      }
+    } catch (PreconditionException e) {
+      LOG.debug("Depth {} left to the repository", depthHeader, e);
+    }
+    return destinationRepoPath;
+  }
+
+  private String getSourceName(String repoPath) {
+    return StringUtils.substringBefore(StringUtils.substringAfterLast(path(normalizePath(repoPath)), "/"), "[");
   }
 
   private String getDestinationRepoPath(String repoName, String destinationHeader) {
