@@ -58,6 +58,7 @@ import org.exoplatform.common.http.HTTPStatus;
 import org.exoplatform.common.util.HierarchicalProperty;
 import org.exoplatform.commons.api.settings.ExoFeatureService;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
@@ -194,6 +195,83 @@ public class WebDavServiceImplKeptInsideTest {
 
     assertSame(applied, webDavService.acl(REPO, PROTECTED, null, null, null));
     audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
+
+  /**
+   * A link outside the space's drive to a document of a space that does not
+   * keep its documents inside is not refused
+   */
+  @Test
+  public void testALinkToADocumentOfASpaceThatDoesNotKeepItsDocumentsInsideGoesOn() throws Exception {
+    Space openSpace = new Space();
+    openSpace.setId(6L);
+    when(guard.getDocumentSpace(document)).thenReturn(openSpace);
+    when(guard.isDocumentsKeptInside(openSpace)).thenReturn(false);
+    Response applied = Response.ok().build();
+    doReturn(applied).when(webDavService).proppatchProperties(any(), any(), any(), any(), any(), any());
+
+    assertSame(applied, webDavService.proppatch(REPO, PERSONAL, null, null, null, titleUpdate()));
+    verify(guard).isDocumentsKeptInside(openSpace);
+  }
+
+  /**
+   * PROPFIND resolves the request's path with its name cleaned: the cleaned
+   * path is the one decided, so a name that does not exist raw cannot reach a
+   * link to a document of the space through its cleaned form
+   */
+  @Test
+  public void testPropfindDecidesThePathItResolvesWithItsNameCleaned() throws Exception {
+    String folder = "/Users/m___/ma___/mar___/mary/Private/Documents/Shared/";
+    String cleanedName = Utils.cleanName("report:1.docx");
+    assertNotEquals("report:1.docx", cleanedName);
+    ExtendedNode link = node("linkTargetId");
+    when(nodeFinder.getItem("collaboration", folder + "report:1.docx", true)).thenThrow(new PathNotFoundException("raw"));
+    when(nodeFinder.getItem("collaboration", folder + cleanedName, true)).thenReturn(link);
+    when(guard.getDocumentSpace(link)).thenReturn(space);
+
+    Response response = webDavService.propfind(REPO, "collaboration" + folder + "report:1.docx", null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    assertEquals(CODE, response.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "linkTargetId", "propfind", "mary", "legacyWebDAV"));
+  }
+
+  /**
+   * A name the request sends unescaped is read in its escaped form when its
+   * own form names nothing, as convertRepoPath reads it: a shortcut stored
+   * under the escaped name of a document of the space is decided as that
+   * document
+   */
+  @Test
+  public void testANameIsDecidedInItsEscapedFormAsTheMethodsResolveIt() throws Exception {
+    String folder = "/Users/m___/ma___/mar___/mary/Private/Documents/Shared/";
+    ExtendedNode link = node("linkTargetId");
+    when(nodeFinder.getItem("collaboration", folder + "rapport d'activite.docx", true)).thenThrow(new PathNotFoundException("raw"));
+    when(nodeFinder.getItem("collaboration", folder + "rapport d%27activite.docx", true)).thenReturn(link);
+    when(guard.getDocumentSpace(link)).thenReturn(space);
+
+    Response response = webDavService.move(REPO, "collaboration" + folder + "rapport d'activite.docx", null, null, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "linkTargetId", "move", "mary", "legacyWebDAV"));
+  }
+
+  /**
+   * The nearest folder above a path not written yet is read at each level in
+   * its own form, then in its escaped form, as PUT reads its parent
+   */
+  @Test
+  public void testTheNearestFolderIsReadInItsEscapedFormAsPutReadsIt() throws Exception {
+    String documents = "/Users/m___/ma___/mar___/mary/Private/Documents/";
+    ExtendedNode linkedFolder = node("folderId");
+    when(nodeFinder.getItem(anyString(), anyString(), anyBoolean())).thenThrow(new PathNotFoundException("none"));
+    doReturn(linkedFolder).when(nodeFinder).getItem("collaboration", documents + "v1.R%26D", true);
+    when(guard.getDocumentSpace(linkedFolder)).thenReturn(space);
+
+    Response response = webDavService.put(REPO, "collaboration" + documents + "v1.R&D/new.txt", null, null, null, null, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(eq(5L), isNull(), eq("put"), eq("mary"), eq("legacyWebDAV")));
   }
 
   @Test

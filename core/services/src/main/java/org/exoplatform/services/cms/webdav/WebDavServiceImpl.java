@@ -640,15 +640,16 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
-    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath, null, "propfind");
+    int fileNameIndex = repoPath.lastIndexOf("/") + 1;
+    String cleanPath = repoPath.substring(0, fileNameIndex) + Utils.cleanName(repoPath.substring(fileNameIndex));
+    // the path the request resolves is decided, its name cleaned
+    Response keptInsideResponse = denyKeptInsideAccessIfNeeded(cleanPath, null, "propfind");
     if (keptInsideResponse != null) {
       return keptInsideResponse;
     }
 
 
     try {
-      int fileNameIndex = repoPath.lastIndexOf("/") + 1;
-      String cleanPath = repoPath.substring(0, fileNameIndex) + Utils.cleanName(repoPath.substring(fileNameIndex));
       repoPath = convertRepoPath(cleanPath, true);
     } catch (PathNotFoundException exc) {
       return Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build();
@@ -1670,19 +1671,25 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * drive, or one whose node, a link followed to its target, belongs to it. A
    * path not written yet is decided by its nearest existing folder. A COPY or
    * a MOVE is refused as well when its destination lies in such a space, the
-   * destination decided by the folder it lands in. The refusal is logged with
-   * the node the request names, when it exists. A path that cannot be resolved
+   * destination decided by the folder it lands in. A path is read as the
+   * methods resolve it: in its own form, then, when that names nothing, with
+   * its illegal characters escaped, as convertRepoPath and PUT read it, at
+   * each level of the nearest-folder walk too. The refusal is logged with the
+   * node the request names, when it exists. A path that cannot be resolved
    * through its links is decided by itself, where the repository then writes;
    * a space whose settings cannot be read refuses.
    *
-   * @param repoPath the request's path
+   * @param repoPath the request's path; PROPFIND, which reads its path with
+   *          its name cleaned, passes the cleaned path. PUT and MKCOL, which
+   *          clean only the name they create, are decided by the folder they
+   *          write in
    * @param destinationRepoPath the destination of a COPY or a MOVE, null
    *          otherwise
    * @param action the request's method, logged as the refused action
    */
   private Response denyKeptInsideAccessIfNeeded(String repoPath, String destinationRepoPath, String action) {
     try {
-      Node node = readNode(workspaceName(repoPath), path(normalizePath(repoPath)));
+      Node node = readNode(repoPath);
       Space space = getKeptInsideSpace(repoPath, node);
       if (space == null && destinationRepoPath != null) {
         space = getKeptInsideSpace(destinationRepoPath, null);
@@ -1714,21 +1721,45 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (space != null && guard.isDocumentsKeptInside(space)) {
       return space;
     }
-    Node decidingNode = node == null ? readNearestFolder(workspaceName(repoPath), path) : node;
+    Node decidingNode = node == null ? readNearestFolder(repoPath) : node;
     space = decidingNode == null ? null : guard.getDocumentSpace(decidingNode);
     return space != null && guard.isDocumentsKeptInside(space) ? space : null;
   }
 
-  private Node readNearestFolder(String workspace, String path) {
-    String folderPath = path;
-    for (int index = folderPath.lastIndexOf('/'); index > 0; index = folderPath.lastIndexOf('/')) {
-      folderPath = folderPath.substring(0, index);
+  /**
+   * @return the node a path names, as the methods resolve it: its own form,
+   *         then its escaped form when the first names nothing
+   */
+  private Node readNode(String repoPath) {
+    String workspace = workspaceName(repoPath);
+    Node node = readNode(workspace, path(normalizePath(repoPath)));
+    return node == null ? readNode(workspace, path(Text.escapeIllegalJcrChars(normalizePath(repoPath)))) : node;
+  }
+
+  /**
+   * @return the nearest existing folder above a path, each level read in its
+   *         own form, then in its escaped form, as PUT reads its parent
+   */
+  private Node readNearestFolder(String repoPath) {
+    String workspace = workspaceName(repoPath);
+    String folderPath = path(normalizePath(repoPath));
+    String escapedFolderPath = path(Text.escapeIllegalJcrChars(normalizePath(repoPath)));
+    while ((folderPath = parentOf(folderPath)) != null) {
+      escapedFolderPath = parentOf(escapedFolderPath);
       Node folder = readNode(workspace, folderPath);
+      if (folder == null && escapedFolderPath != null && !escapedFolderPath.equals(folderPath)) {
+        folder = readNode(workspace, escapedFolderPath);
+      }
       if (folder != null) {
         return folder;
       }
     }
     return null;
+  }
+
+  private static String parentOf(String path) {
+    int index = path == null ? -1 : path.lastIndexOf('/');
+    return index > 0 ? path.substring(0, index) : null;
   }
 
   /**
