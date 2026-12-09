@@ -1669,10 +1669,12 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   /**
    * Refuses, under "Keep documents inside the space", every method but GET and
    * HEAD on a path of a space that keeps its documents inside: a path in its
-   * drive, once the user's own read reaches that drive (the node at the path,
-   * or the nearest existing folder above it, is stored there; a user who reads
-   * nothing of it gets the method's own answer, as for a path that does not
-   * exist), or one whose node, a link decided as its target as the guard reads
+   * drive, once the user's own read reaches that drive (the path names a node
+   * the user reads, or the nearest existing folder the user reads above it
+   * lies in that drive, on the request's side, links on the way followed or
+   * not; a user who reads nothing of it gets the method's own answer, as for a
+   * path that does not exist), or one whose node, a link decided as its
+   * target as the guard reads
    * it through its own session, belongs to it: DELETE included, which acts on
    * a link's target too (its activity, the other links to it). A link whose
    * target is gone is decided by its own path; what the method then does with
@@ -1704,17 +1706,18 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       DocumentSpaceGuard guard = getDocumentSpaceGuard();
       Map<Long, Boolean> keptInside = new HashMap<>();
       Node node = readNode(repoPath);
-      Node reached = node == null ? readNearestFolder(repoPath) : node;
-      Space space = getPathKeptInsideSpace(guard, repoPath, reached, keptInside);
+      String reachedPath = node == null ? readNearestFolderPath(repoPath) : path(normalizePath(repoPath));
+      Space space = getPathKeptInsideSpace(guard, repoPath, reachedPath, keptInside);
       boolean refusedByPath = space != null;
       if (space == null) {
+        Node reached = node == null ? readNode(workspaceName(repoPath), reachedPath) : node;
         space = getNodeKeptInsideSpace(guard, reached, keptInside);
       }
       if (space == null && destinationRepoPath != null) {
-        Node destinationFolder = readNearestFolder(destinationRepoPath);
-        space = getPathKeptInsideSpace(guard, destinationRepoPath, destinationFolder, keptInside);
+        String destinationFolderPath = readNearestFolderPath(destinationRepoPath);
+        space = getPathKeptInsideSpace(guard, destinationRepoPath, destinationFolderPath, keptInside);
         if (space == null) {
-          space = getNodeKeptInsideSpace(guard, destinationFolder, keptInside);
+          space = getNodeKeptInsideSpace(guard, readNode(workspaceName(destinationRepoPath), destinationFolderPath), keptInside);
         }
       }
       if (space == null) {
@@ -1737,27 +1740,22 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   /**
-   * @param reached the node the user's own read reaches: the path's node, or
-   *          the nearest existing folder above a path not written yet
+   * @param reachedPath the path, on the request's side, where the user's own
+   *          read stops: the path itself when it names a node, else the
+   *          nearest existing folder above it; null when the user reads none
    * @return the space keeping its documents inside whose drive holds the
-   *         path, once the node the user reached is stored in that drive;
-   *         null otherwise, so a user who reads nothing of the drive gets the
-   *         method's own answer, as for a path that does not exist
+   *         path, once the user's read stops inside that drive, links on the
+   *         way followed or not; null otherwise, so a user who reads nothing
+   *         of the drive gets the method's own answer, as for a path that does
+   *         not exist. A folder of the path that lies in a space's drive lies
+   *         in the drive the path names
    */
   private Space getPathKeptInsideSpace(DocumentSpaceGuard guard,
                                        String repoPath,
-                                       Node reached,
-                                       Map<Long, Boolean> keptInside) throws RepositoryException {
-    if (reached == null) {
-      return null;
-    }
+                                       String reachedPath,
+                                       Map<Long, Boolean> keptInside) {
     Space space = guard.getPathSpace(path(normalizePath(repoPath)));
-    return space != null && isStoredIn(guard, reached, space) && isKeptInside(guard, space, keptInside) ? space : null;
-  }
-
-  private boolean isStoredIn(DocumentSpaceGuard guard, Node node, Space space) throws RepositoryException {
-    Space storedSpace = guard.getPathSpace(node.getPath());
-    return storedSpace != null && storedSpace.getSpaceId() == space.getSpaceId();
+    return space != null && guard.getPathSpace(reachedPath) != null && isKeptInside(guard, space, keptInside) ? space : null;
   }
 
   /**
@@ -1801,21 +1799,21 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   /**
-   * @return the nearest existing folder above a path, each level read in its
-   *         own form, then in its escaped form, as PUT reads its parent
+   * @return the path of the nearest existing folder above a path, each level
+   *         read in its own form, then in its escaped form, as PUT reads its
+   *         parent: the form the user reads; null when the user reads none
    */
-  private Node readNearestFolder(String repoPath) {
+  private String readNearestFolderPath(String repoPath) {
     String workspace = workspaceName(repoPath);
     String folderPath = path(normalizePath(repoPath));
     String escapedFolderPath = path(Text.escapeIllegalJcrChars(normalizePath(repoPath)));
     while ((folderPath = parentOf(folderPath)) != null) {
       escapedFolderPath = parentOf(escapedFolderPath);
-      Node folder = readNode(workspace, folderPath);
-      if (folder == null && escapedFolderPath != null && !escapedFolderPath.equals(folderPath)) {
-        folder = readNode(workspace, escapedFolderPath);
+      if (readNode(workspace, folderPath) != null) {
+        return folderPath;
       }
-      if (folder != null) {
-        return folder;
+      if (escapedFolderPath != null && !escapedFolderPath.equals(folderPath) && readNode(workspace, escapedFolderPath) != null) {
+        return escapedFolderPath;
       }
     }
     return null;
@@ -1830,14 +1828,17 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * @return the node at the path, read through the user's session, the links
    *         on its way followed and a final link read as itself, which the
    *         guard decides as its target through its own session: a property's
-   *         node for a property's path, null when nothing the user may read
-   *         lies there, when the path cannot be resolved, or when the
+   *         node for a property's path, null for no path, when nothing the
+   *         user may read lies there, when the path cannot be resolved, or when the
    *         repository cannot parse a name of it (jcr's
    *         LocationFactory#parsePathEntry throws NumberFormatException on a
    *         name ending in a bracket that holds no integer, "Archive [old]"),
    *         which the method then creates under its cleaned name
    */
   private Node readNode(String workspace, String path) {
+    if (path == null) {
+      return null;
+    }
     try {
       Item item = nodeFinder.getItem(workspace, path, false);
       return item.isNode() ? (Node) item : item.getParent();

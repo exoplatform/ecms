@@ -510,31 +510,43 @@ public class WebDavServiceImplKeptInsideTest {
   }
 
   /**
-   * A path of a protected drive whose document, reached through a link on its
-   * way, is stored in another space's drive is decided by that space: the
-   * drive the path names holds no document of it
+   * A user who reads a protected drive is refused there at any depth under a
+   * link of it, wherever the link leads, a personal folder here: a document
+   * reached through the link, a name written in the link's folder, a name
+   * written in a folder under it, a COPY whose destination lies there
    */
   @Test
-  public void testADocumentReachedThroughALinkToAnotherSpaceIsDecidedByThatSpace() throws Exception {
-    Space openSpace = new Space();
-    openSpace.setId(6L);
-    String linkedPath = TEAM_DOCUMENTS + "/Open/report.docx";
-    String storedPath = "/Groups/spaces/open/Documents/report.docx";
-    javax.jcr.Session userSession = document.getSession();
-    ExtendedNode openDocument = node("openDocumentId");
-    when(openDocument.getSession()).thenReturn(userSession);
-    when(openDocument.getPath()).thenReturn(storedPath);
-    when(nodeFinder.getItem("collaboration", linkedPath, false)).thenReturn(openDocument);
-    when(guard.getPathSpace(linkedPath)).thenReturn(space);
-    when(guard.getPathSpace(storedPath)).thenReturn(openSpace);
-    when(guard.getDocumentSpace(openDocument)).thenReturn(openSpace);
-    when(guard.isDocumentsKeptInside(openSpace)).thenReturn(false);
-    Response applied = Response.ok().build();
-    doReturn(applied).when(webDavService).proppatchProperties(any(), any(), any(), any(), any(), any());
+  public void testAReaderOfAProtectedDriveIsRefusedAtAnyDepthUnderALinkOfIt() throws Exception {
+    when(guard.getPathSpace(startsWith(TEAM_DOCUMENTS + "/"))).thenReturn(space);
+    String link = TEAM_DOCUMENTS + "/Shared";
+    ExtendedNode linkNode = node("linkId");
+    when(linkNode.getPath()).thenReturn(link);
+    ExtendedNode personalDocument = node("personalDocumentId");
+    when(personalDocument.getPath()).thenReturn(PERSONAL_PATH);
+    ExtendedNode personalSubFolder = node("personalSubFolderId");
+    when(personalSubFolder.getPath()).thenReturn("/Users/m___/ma___/mar___/mary/Private/Sub");
+    when(nodeFinder.getItem(eq("collaboration"), startsWith(link + "/"), eq(false))).thenThrow(new PathNotFoundException("not written yet"));
+    doReturn(linkNode).when(nodeFinder).getItem("collaboration", link, false);
+    doReturn(personalDocument).when(nodeFinder).getItem("collaboration", link + "/report.docx", false);
+    doReturn(personalSubFolder).when(nodeFinder).getItem("collaboration", link + "/Sub", false);
 
-    assertSame(applied, webDavService.proppatch(REPO, "collaboration" + linkedPath, null, null, null, titleUpdate()));
-    verify(guard, never()).isDocumentsKeptInside(space);
-    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+    Response proppatch = webDavService.proppatch(REPO, "collaboration" + link + "/report.docx", null, null, null, titleUpdate());
+    Response mkcolInTheLink = webDavService.mkcol(REPO, "collaboration" + link + "/Archive", null, null, null, null, null);
+    Response mkcolUnderTheLink = webDavService.mkcol(REPO, "collaboration" + link + "/Sub/Archive", null, null, null, null, null);
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration" + link + "/Sub/copy.docx";
+    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, null, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, proppatch.getStatus());
+    assertEquals(CODE, proppatch.getEntity());
+    assertEquals(HTTPStatus.FORBIDDEN, mkcolInTheLink.getStatus());
+    assertEquals(CODE, mkcolInTheLink.getEntity());
+    assertEquals(HTTPStatus.FORBIDDEN, mkcolUnderTheLink.getStatus());
+    assertEquals(CODE, mkcolUnderTheLink.getEntity());
+    assertEquals(HTTPStatus.FORBIDDEN, copy.getStatus());
+    assertEquals(CODE, copy.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "personalDocumentId", "proppatch", "mary", "legacyWebDAV"));
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, null, "mkcol", "mary", "legacyWebDAV"), times(2));
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
   }
 
   @Test
