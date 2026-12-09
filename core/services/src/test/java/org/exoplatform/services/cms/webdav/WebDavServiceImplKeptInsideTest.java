@@ -388,6 +388,29 @@ public class WebDavServiceImplKeptInsideTest {
     verify(guard, times(1)).isDocumentsKeptInside(space);
   }
 
+  /**
+   * A name the repository cannot parse, ending in a bracket that holds no
+   * integer, names no node: the path is decided by its nearest folder, so a
+   * folder of that name is created outside every protected drive and refused
+   * inside one
+   */
+  @Test
+  public void testANameTheRepositoryCannotParseIsDecidedByItsFolder() throws Exception {
+    String archive = "/Users/m___/ma___/mar___/mary/Private/Archive [old]";
+    when(nodeFinder.getItem("collaboration", archive, false)).thenThrow(new NumberFormatException("For input string: \"old\""));
+
+    Response response = webDavService.mkcol(REPO, "collaboration" + archive, null, null, null, null, null);
+
+    assertNotEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+
+    String protectedArchive = "/Groups/spaces/team/Documents/Archive [old]";
+    when(nodeFinder.getItem("collaboration", protectedArchive, false)).thenThrow(new NumberFormatException("For input string: \"old\""));
+    when(guard.getPathSpace(protectedArchive)).thenReturn(space);
+
+    assertEquals(HTTPStatus.FORBIDDEN, webDavService.mkcol(REPO, "collaboration" + protectedArchive, null, null, null, null, null).getStatus());
+  }
+
   @Test
   public void testAMethodGoesOnOutsideEverySpace() throws Exception {
     Response applied = Response.ok().build();

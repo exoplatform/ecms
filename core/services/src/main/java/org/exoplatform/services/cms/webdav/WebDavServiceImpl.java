@@ -1812,13 +1812,17 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    *         on its way followed and a final link read as itself, which the
    *         guard decides as its target through its own session: a property's
    *         node for a property's path, null when nothing the user may read
-   *         lies there, or when the path cannot be resolved
+   *         lies there, when the path cannot be resolved, or when the
+   *         repository cannot parse a name of it (jcr's
+   *         LocationFactory#parsePathEntry throws NumberFormatException on a
+   *         name ending in a bracket that holds no integer, "Archive [old]"),
+   *         which the method then creates under its cleaned name
    */
   private Node readNode(String workspace, String path) {
     try {
       Item item = nodeFinder.getItem(workspace, path, false);
       return item.isNode() ? (Node) item : item.getParent();
-    } catch (RepositoryException e) {
+    } catch (RepositoryException | IllegalArgumentException e) {
       LOG.debug("WebDAV path {} not resolved: decided by its folder", path, e);
       return null;
     }

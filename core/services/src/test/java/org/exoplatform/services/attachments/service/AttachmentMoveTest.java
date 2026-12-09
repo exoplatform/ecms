@@ -163,7 +163,9 @@ public class AttachmentMoveTest {
 
   /**
    * Any refusal of a space's security settings reaches the caller as it is,
-   * never wrapped by the move's catch-all
+   * never wrapped by the move's catch-all. Today no rule but "Keep documents
+   * inside the space" refuses inside the move: this pin holds the service's
+   * contract (note 55892 §4.2, the social refusal type) for the next one.
    */
   @Test
   public void testAnyRefusalOfTheSpaceSettingsReachesTheCallerAsItIs() throws Exception {
