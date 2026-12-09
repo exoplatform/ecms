@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -647,7 +648,56 @@ public class WebDavServiceImplKeptInsideTest {
 
     assertEquals(HTTPStatus.FORBIDDEN, copy.getStatus());
     assertNull(copy.getEntity());
-    verifyNoInteractions(guard);
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
+
+  /**
+   * "Keep documents inside the space" answers a COPY before the method
+   * resolves its rewritable Destination: a reader of a protected drive is
+   * refused with the code in either header form, through a link of the drive
+   * to a restricted folder, or under a name the repository cannot parse
+   */
+  @Test
+  public void testACopyIntoAProtectedDriveIsRefusedBeforeItsDestinationIsResolved() throws Exception {
+    ExoFeatureService featureService = mock(ExoFeatureService.class);
+    when(featureService.isActiveFeature(anyString())).thenReturn(false);
+    setField("exoFeatureService", featureService);
+    when(guard.getPathSpace(startsWith(TEAM_DOCUMENTS + "/"))).thenReturn(space);
+    javax.jcr.Session userSession = document.getSession();
+    ExtendedNode siteFolder = node("siteFolderId");
+    when(siteFolder.getPath()).thenReturn("/sites/intranet/documents");
+    when(siteFolder.getSession()).thenReturn(userSession);
+    doReturn(siteFolder).when(nodeFinder).getItem("collaboration", TEAM_DOCUMENTS + "/SiteLink", true);
+    RuntimeException unparsable = parserReaction("/Archive [old]");
+    doThrow(unparsable).when(nodeFinder).getItem(eq("collaboration"), eq(TEAM_DOCUMENTS + "/Archive [old]"), anyBoolean());
+    String prefix = "/jcr/" + REPO + "/" + PERSONAL + "/jcr/" + REPO + "/collaboration";
+
+    Response throughALink = webDavService.copy(REPO, PERSONAL, prefix + TEAM_DOCUMENTS + "/SiteLink/x.docx", null, null, null, null, uriInfo, null);
+    Response unparsableName = webDavService.copy(REPO, PERSONAL, prefix + TEAM_DOCUMENTS + "/Archive [old]/x.docx", null, null, null, null, uriInfo, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, throughALink.getStatus());
+    assertEquals(CODE, throughALink.getEntity());
+    assertEquals(HTTPStatus.FORBIDDEN, unparsableName.getStatus());
+    assertEquals(CODE, unparsableName.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"), times(2));
+  }
+
+  /**
+   * A rewritable Destination is resolved once: the restriction checks the
+   * very destination the copy then writes to
+   */
+  @Test
+  public void testARewritableDestinationIsResolvedOnce() throws Exception {
+    String folder = "/Users/m___/ma___/mar___/mary/Private/Folder";
+    String destination = "/jcr/" + REPO + "/" + PERSONAL + "/jcr/" + REPO + "/collaboration" + folder + "/copy.docx";
+
+    try {
+      webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
+    } catch (RuntimeException e) {
+      // the copy goes on past the checks, into a request these mocks do not build
+    }
+
+    verify(nodeFinder, times(1)).getItem("collaboration", folder, true);
   }
 
   @Test

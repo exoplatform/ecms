@@ -352,15 +352,6 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
 
     String relativeDestination = destinationHeader == null ? null
                                                            : readRelativeDestination(uriInfo.getPath(), repoName, destinationHeader);
-    String resolvedDestination = relativeDestination == null ? null
-                                                             : getRealDestinationHeader(uriInfo.getPath(), repoName, destinationHeader);
-    Response restrictedDestinationAccessResponse =
-                                                 denyRestrictedDestinationAccessIfNeeded(repoName,
-                                                                                         resolvedDestination == null ? destinationHeader
-                                                                                                                     : resolvedDestination);
-    if (restrictedDestinationAccessResponse != null) {
-      return restrictedDestinationAccessResponse;
-    }
     String destinationRepoPath = relativeDestination == null ? getDestinationRepoPath(repoName, destinationHeader)
                                                              : normalizePath(relativeDestination);
     Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath,
@@ -368,6 +359,15 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
                                                                "copy");
     if (keptInsideResponse != null) {
       return keptInsideResponse;
+    }
+    String realDestinationHeader = destinationHeader == null ? null
+                                                             : getRealDestinationHeader(uriInfo.getPath(), repoName, destinationHeader);
+    if (realDestinationHeader != null) {
+      destinationHeader = realDestinationHeader;
+    }
+    Response restrictedDestinationAccessResponse = denyRestrictedDestinationAccessIfNeeded(repoName, destinationHeader);
+    if (restrictedDestinationAccessResponse != null) {
+      return restrictedDestinationAccessResponse;
     }
 
 
@@ -382,10 +382,6 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
         LOG.warn("Cannot find the item at " + repoName + "/" + repoPath, e);
       }
       return Response.serverError().build();
-    }
-    String realDestinationHeader = getRealDestinationHeader(uriInfo.getPath(), repoName, destinationHeader);
-    if (realDestinationHeader != null) {
-      destinationHeader = realDestinationHeader;
     }
     WebDavDestination destination = getDestination(repoName, repoPath, destinationHeader, depthHeader, uriInfo, false);
     Response additionRefusal = denyAdditionIfNeeded(repoName, destination, lockTokenHeader, ifHeader, false);
