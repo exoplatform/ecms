@@ -625,6 +625,31 @@ public class WebDavServiceImplKeptInsideTest {
     audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "copy", "mary", "legacyWebDAV"));
   }
 
+  /**
+   * With the legacy WebDAV restricted to the users' and the groups' folders,
+   * a COPY whose Destination, in the form the method rewrites, resolves to
+   * another folder through a link is refused where the copy would write
+   */
+  @Test
+  public void testARestrictedDestinationIsDecidedWhereTheRewrittenCopyWrites() throws Exception {
+    ExoFeatureService featureService = mock(ExoFeatureService.class);
+    when(featureService.isActiveFeature(anyString())).thenReturn(false);
+    setField("exoFeatureService", featureService);
+    javax.jcr.Session userSession = document.getSession();
+    ExtendedNode siteFolder = node("siteFolderId");
+    when(siteFolder.getPath()).thenReturn("/sites/intranet/documents");
+    when(siteFolder.getSession()).thenReturn(userSession);
+    String siteLink = "/Users/m___/ma___/mar___/mary/Private/Intranet";
+    doReturn(siteFolder).when(nodeFinder).getItem("collaboration", siteLink, true);
+    String destination = "/jcr/" + REPO + "/" + PERSONAL + "/jcr/" + REPO + "/collaboration" + siteLink + "/copy.docx";
+
+    Response copy = webDavService.copy(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, copy.getStatus());
+    assertNull(copy.getEntity());
+    verifyNoInteractions(guard);
+  }
+
   @Test
   public void testAMethodGoesOnOutsideEverySpace() throws Exception {
     Response applied = Response.ok().build();

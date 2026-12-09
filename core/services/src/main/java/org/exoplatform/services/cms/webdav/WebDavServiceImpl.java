@@ -350,12 +350,17 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       return restrictedFolderAccessResponse;
     }
 
-    Response restrictedDestinationAccessResponse = denyRestrictedDestinationAccessIfNeeded(repoName, destinationHeader);
+    String relativeDestination = destinationHeader == null ? null
+                                                           : readRelativeDestination(uriInfo.getPath(), repoName, destinationHeader);
+    String resolvedDestination = relativeDestination == null ? null
+                                                             : getRealDestinationHeader(uriInfo.getPath(), repoName, destinationHeader);
+    Response restrictedDestinationAccessResponse =
+                                                 denyRestrictedDestinationAccessIfNeeded(repoName,
+                                                                                         resolvedDestination == null ? destinationHeader
+                                                                                                                     : resolvedDestination);
     if (restrictedDestinationAccessResponse != null) {
       return restrictedDestinationAccessResponse;
     }
-    String relativeDestination = destinationHeader == null ? null
-                                                           : readRelativeDestination(uriInfo.getPath(), repoName, destinationHeader);
     String destinationRepoPath = relativeDestination == null ? getDestinationRepoPath(repoName, destinationHeader)
                                                              : normalizePath(relativeDestination);
     Response keptInsideResponse = denyKeptInsideAccessIfNeeded(repoPath,
@@ -2253,6 +2258,12 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     return isRestrictedLegacyWebdavPath(repoPath) ? Response.status(Response.Status.FORBIDDEN).build() : null;
   }
 
+  /**
+   * @param destinationHeader the Destination where the method writes: as sent,
+   *          or, for a COPY whose Destination names its target after the
+   *          request's own path and the repository, as the COPY rewrites it,
+   *          its links followed
+   */
   private Response denyRestrictedDestinationAccessIfNeeded(String repoName, String destinationHeader) {
     String destinationRepoPath = getDestinationRepoPath(repoName, destinationHeader);
     return destinationRepoPath == null ? null : denyRestrictedFolderAccessIfNeeded(destinationRepoPath);
