@@ -41,6 +41,7 @@ import java.security.AccessControlException;
 import java.util.List;
 import java.util.Map;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
 import javax.jcr.PathNotFoundException;
@@ -246,21 +247,107 @@ public class WebDavServiceImplArrivalTest {
     verify(parent, never()).checkPermission(anyString());
   }
 
+  /**
+   * A COPY of a depth jcr refuses, neither infinity nor 0, is answered as jcr
+   * answers it, 400, but before jcr's Overwrite step deletes or reads an
+   * existing target; one to another host, or with a Depth its class cannot
+   * read, is left to jcr, which answers those before that step, and a missing
+   * source, COPY or MOVE, is answered 404 first, as before. Mutants: the early
+   * refusal dropped; the host left out of the test; the refusal before the
+   * source's lookup.
+   */
   @Test
-  public void testACopyOfAnotherDepthIsLeftToTheRepository() throws Exception {
-    refuseSetProperty();
+  public void testACopyOfARefusedDepthIsAnsweredBeforeTheRepository() throws Exception {
+    for (String depth : new String[] { "1", "-1" }) {
+      Response response = copy(depth);
 
-    for (String depth : new String[] { "1", "-1", "x" }) {
-      assertEquals(depth, HTTPStatus.CREATED, copy(depth).getStatus());
+      assertEquals(depth, HTTPStatus.BAD_REQUEST, response.getStatus());
+      assertEquals(depth, "Bad Request", response.getEntity());
     }
+    verify(webDavService, never()).copyThroughJcr(any(), any(), any(), any(), any(), any(), any(), any(), any());
     verify(writingSession, never()).getItem(anyString());
+
+    assertEquals(HTTPStatus.CREATED, copy("x").getStatus());
+    String missingSource = "collaboration/Users/j___/jo___/joh___/john/Private/missing.docx";
+    assertEquals(HTTPStatus.NOT_FOUND,
+                 webDavService.copy("repository", missingSource, DESTINATION_HEADER, null, null, "1", null, uriInfo, null)
+                              .getStatus());
+    assertEquals(HTTPStatus.NOT_FOUND,
+                 webDavService.move("repository", missingSource, DESTINATION_HEADER, null, null, "1", null, uriInfo, null)
+                              .getStatus());
+    Response otherHost = webDavService.copy("repository",
+                                            REPO_PATH,
+                                            "http://elsewhere:8080/rest/jcr/repository/collaboration" + DESTINATION_PATH,
+                                            null,
+                                            null,
+                                            "1",
+                                            null,
+                                            uriInfo,
+                                            null);
+    assertEquals(HTTPStatus.CREATED, otherHost.getStatus());
   }
 
+  /**
+   * A destination folder that does not exist and one the user cannot read are
+   * answered alike, 409 with one phrase, before the repository, for a COPY and
+   * a MOVE: the answer never tells a folder the user cannot read from none.
+   * Mutants: the unreadable folder refused as any read failure (403, 500);
+   * the missing one left to the repository.
+   */
   @Test
-  public void testACopyToAMissingFolderIsLeftToTheRepository() throws Exception {
-    when(writingSession.getItem(FOLDER_PATH)).thenThrow(new PathNotFoundException(FOLDER_PATH));
+  public void testAMissingAndAnUnreadableDestinationFolderAreAnsweredAlike() throws Exception {
+    doThrow(new PathNotFoundException(FOLDER_PATH)).when(writingSession).getItem(FOLDER_PATH);
+    Response missingCopy = copy(null);
+    Response missingMove = move(null);
+    doThrow(new AccessDeniedException("Access denied " + FOLDER_PATH + " for john")).when(writingSession).getItem(FOLDER_PATH);
+    Response unreadableCopy = copy(null);
+    Response unreadableMove = move(null);
 
-    assertEquals(HTTPStatus.CREATED, copy(null).getStatus());
+    for (Response response : List.of(missingCopy, missingMove, unreadableCopy, unreadableMove)) {
+      assertEquals(HTTPStatus.CONFLICT, response.getStatus());
+      assertEquals("The destination folder does not exist", response.getEntity());
+    }
+    verify(webDavService, never()).copyThroughJcr(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    verify(webDavService, never()).moveThroughJcr(any(), any(), any(), any(), any(), any(), any(), any(), any());
+  }
+
+  /**
+   * A MOVE of any depth but infinity is answered as jcr answers it, 400, but
+   * before jcr's Overwrite step deletes or reads an existing target, whatever
+   * its folder, which is not read. Mutants: the early refusal dropped (jcr's
+   * delete then runs first); a MOVE of depth infinity refused.
+   */
+  @Test
+  public void testAMoveOfARefusedDepthIsAnsweredBeforeTheRepository() throws Exception {
+    for (String depth : new String[] { "0", "1", "-1" }) {
+      Response response = move(depth);
+
+      assertEquals(depth, HTTPStatus.BAD_REQUEST, response.getStatus());
+      assertEquals(depth, "Bad Request", response.getEntity());
+    }
+    verify(webDavService, never()).moveThroughJcr(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    verify(writingSession, never()).getItem(anyString());
+
+    assertEquals(HTTPStatus.CREATED, move("Infinity").getStatus());
+  }
+
+  /**
+   * A COPY of depth 0 onto an existing destination it may add to, with
+   * Overwrite (the default), is answered 409 before jcr, whose Overwrite step
+   * would remove that destination for good before creating under it; with
+   * Overwrite F it goes on to jcr. Mutants: the depth-0 refusal dropped; the
+   * refusal applied under Overwrite F.
+   */
+  @Test
+  public void testACopyOfDepthZeroThatWouldRemoveItsDestinationIsRefused() throws Exception {
+    Response response = copy("0");
+
+    assertEquals(HTTPStatus.CONFLICT, response.getStatus());
+    assertEquals("A copy of depth 0 cannot replace an existing destination", response.getEntity());
+    verify(webDavService, never()).copyThroughJcr(any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+    Response withoutOverwrite = webDavService.copy("repository", REPO_PATH, DESTINATION_HEADER, null, null, "0", "F", uriInfo, null);
+    assertEquals(HTTPStatus.CREATED, withoutOverwrite.getStatus());
   }
 
   @Test
@@ -381,11 +468,17 @@ public class WebDavServiceImplArrivalTest {
     verify(arrival, never()).arrive(any(), any(), any(), any());
   }
 
+  /**
+   * A COPY of depth 0 that reaches jcr, Overwrite F, runs no arrival,
+   * whatever jcr answers: 412 within one workspace, an empty folder only for
+   * another workspace, the mock standing in for either.
+   */
   @Test
   public void testACopyOfDepthZeroRunsNoArrival() throws Exception {
     copyArrivingInTheSpace();
 
-    assertEquals(HTTPStatus.CREATED, copy("0").getStatus());
+    assertEquals(HTTPStatus.CREATED,
+                 webDavService.copy("repository", REPO_PATH, DESTINATION_HEADER, null, null, "0", "F", uriInfo, null).getStatus());
 
     verify(arrival, never()).arrive(any(), any(), any(), any());
   }
@@ -724,10 +817,10 @@ public class WebDavServiceImplArrivalTest {
   }
 
   /**
-   * jcr refuses a move of depth 0 (400), or without Overwrite onto a name its
-   * source workspace holds (412), before any copy: a node of that name another
-   * request adds meanwhile is not taken for a leftover. Mutant: the arrival on
-   * any refusal.
+   * A move of depth 0 is refused (400) before jcr, and jcr refuses one
+   * without Overwrite onto a name its source workspace holds (412), before
+   * any copy: a node of that name another request adds meanwhile is not taken
+   * for a leftover. Mutant: the arrival on any refusal.
    */
   @Test
   public void testAMoveToAnotherWorkspaceRefusedBeforeAnyCopyRunsNoArrival() throws Exception {
