@@ -34,6 +34,7 @@ import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Item;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.NoSuchWorkspaceException;
@@ -152,6 +153,12 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
 
   private static final String       ARRIVAL_FAILED                  =
                                                    "The document could not be given the access of the space it was added to";
+
+  private static final String       DESTINATION_FOLDER_NOT_FOUND    = "The destination folder does not exist";
+
+  private static final String       BAD_REQUEST                     = "Bad Request";
+
+  private static final String       DESTINATION_NOT_REPLACED        = "A copy of depth 0 cannot replace an existing destination";
 
   private static final String       DESTINATION_UNREADABLE          =
                                                            "The destination could not be read before adding to it";
@@ -391,8 +398,16 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       }
       return Response.serverError().build();
     }
-    WebDavDestination destination = getDestination(repoName, repoPath, destinationHeader, depthHeader, uriInfo, false);
-    Response additionRefusal = denyAdditionIfNeeded(repoName, destination, lockTokenHeader, ifHeader, false);
+    if (refusesDepth(destinationHeader, depthHeader, uriInfo, false)) {
+      return Response.status(HTTPStatus.BAD_REQUEST).entity(BAD_REQUEST).build();
+    }
+    WebDavDestination destination = getDestination(repoName, repoPath, destinationHeader, depthHeader, uriInfo);
+    Response additionRefusal = denyAdditionIfNeeded(repoName,
+                                                    destination,
+                                                    lockTokenHeader,
+                                                    ifHeader,
+                                                    false,
+                                                    !"F".equalsIgnoreCase(overwriteHeader));
     if (additionRefusal != null) {
       return additionRefusal;
     }
@@ -1085,8 +1100,11 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       }
       return Response.serverError().build();
     }
-    WebDavDestination destination = getDestination(repoName, repoPath, destHeader, depthHeader, uriInfo, true);
-    Response additionRefusal = denyAdditionIfNeeded(repoName, destination, lockTokenHeader, ifHeader, true);
+    if (refusesDepth(destinationHeader, depthHeader, uriInfo, true)) {
+      return Response.status(HTTPStatus.BAD_REQUEST).entity(BAD_REQUEST).build();
+    }
+    WebDavDestination destination = getDestination(repoName, repoPath, destHeader, depthHeader, uriInfo);
+    Response additionRefusal = denyAdditionIfNeeded(repoName, destination, lockTokenHeader, ifHeader, true, false);
     if (additionRefusal != null) {
       return additionRefusal;
     }
@@ -1109,7 +1127,7 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (response.getStatus() == HTTPStatus.CREATED) {
       updateProperties(movedId, workspaceName(repoPath), destination, otherWorkspace, siblingsBefore);
     }
-    if (otherWorkspace && mayHaveCopied(response, depthHeader)) {
+    if (otherWorkspace && mayHaveCopied(response)) {
       // jcr copies the node to the other workspace, over an existing file too: no move listener sees it arrive
       response = arriveIfNeeded(response, workspaceName(repoPath), path(repoPath), destination, siblingsBefore, false);
     }
@@ -1901,23 +1919,25 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * Reads where a COPY or a MOVE adds its node, parsing the Destination and
    * Depth headers as jcr's WebDAV does: the path after the repository's name,
    * then its workspace and its path; a Depth header missing or reading
-   * "infinity" in any case means infinity, a number its value. A MOVE, and a
-   * COPY of depth infinity, add the destination node to its parent; a COPY of
-   * depth 0 creates, under the destination itself, an empty folder named
-   * after the source. The depth is compared as jcr's copy compares it, its
-   * text against "infinity" then its value against 0, never its value against
-   * infinity's.
+   * "infinity" in any case means infinity, a number its value. Only the
+   * depths jcr accepts reach it, the others being answered first
+   * ({@link #refusesDepth}): a MOVE, and a COPY of depth infinity, add the
+   * destination node to its parent; a COPY of depth 0 creates, under the
+   * destination itself, an empty folder named after the source, only when
+   * jcr's Overwrite step neither removes the destination nor answers 412:
+   * a depth-0 COPY whose destination is read here reaches jcr only when that
+   * destination exists, so with Overwrite F jcr answers 412 whenever the
+   * source's workspace holds its path, as it does within one workspace.
    *
    * @return where the node is added, or null when jcr answers without adding:
-   *         a Destination it cannot read or on another host, a Depth its class
-   *         refuses, or another depth for a COPY
+   *         a Destination it cannot read or on another host, or a Depth its
+   *         class refuses
    */
   WebDavDestination getDestination(String repoName,
                                    String repoPath,
                                    String destinationHeader,
                                    String depthHeader,
-                                   UriInfo uriInfo,
-                                   boolean move) {
+                                   UriInfo uriInfo) {
     try {
       URI destination = buildURI(destinationHeader);
       if (destination.getHost() != null && !destination.getHost().equals(uriInfo.getBaseUri().getHost())) {
@@ -1930,13 +1950,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       String workspace = workspaceName(destinationPath);
       String nodePath = path(destinationPath, false);
       Depth depth = new Depth(depthHeader);
-      if (move || depth.getStringValue().equalsIgnoreCase(INFINITY_DEPTH)) {
+      if (depth.getStringValue().equalsIgnoreCase(INFINITY_DEPTH)) {
         return new WebDavDestination(workspace, nodePath, parentPath(nodePath), true);
-      } else if (depth.getIntValue() == 0) {
-        return new WebDavDestination(workspace, nodePath + "/" + getSourceName(repoPath), nodePath, false);
-      } else {
-        return null;
       }
+      return new WebDavDestination(workspace, nodePath + "/" + getSourceName(repoPath), nodePath, false);
     } catch (PreconditionException | URISyntaxException | RuntimeException e) {
       LOG.debug("Destination {} with depth {} left to the repository", destinationHeader, depthHeader, e);
       return null;
@@ -1944,22 +1961,58 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   /**
+   * Tells a COPY or a MOVE whose Depth jcr refuses with 400 only after its
+   * Overwrite step, as jcr compares it, its text against "infinity" then its
+   * value against 0: a MOVE of any depth but infinity, a COPY of neither
+   * infinity nor 0. That step deletes an existing target, or, with Overwrite
+   * F, answers 412 when the source's workspace holds a node at the
+   * destination path: answered 400 here first, after the source's lookup,
+   * nothing is deleted. A Destination whose URI cannot be built or on
+   * another host, and a Depth its class cannot read, are left to jcr.
+   *
+   * @return true for a Depth jcr refuses after its Overwrite step
+   */
+  boolean refusesDepth(String destinationHeader, String depthHeader, UriInfo uriInfo, boolean move) {
+    Depth depth;
+    try {
+      URI destination = buildURI(destinationHeader);
+      if (destination.getHost() != null && !destination.getHost().equals(uriInfo.getBaseUri().getHost())) {
+        return false;
+      }
+      depth = new Depth(depthHeader);
+    } catch (PreconditionException | URISyntaxException | RuntimeException e) {
+      return false;
+    }
+    boolean infinity = depth.getStringValue().equalsIgnoreCase(INFINITY_DEPTH);
+    return move ? !infinity : !infinity && depth.getIntValue() != 0;
+  }
+
+  /**
    * Refuses, before anything is written, a COPY or a MOVE adding a node to a
    * folder where the user may add nodes but not set properties: the
    * repository checks only add_node there, while every other addition, and
    * the name and title the move writes, need set_property too. The folder is
-   * read through the session jcr's WebDAV writes with. A missing folder is
-   * left to the repository, which answers 409; any other failure to read it
-   * refuses. The refusal is answered as the repository answers a missing
-   * add_node: 403 for a COPY, 500 for a MOVE.
+   * read through the session jcr's WebDAV writes with. A folder that does not
+   * exist and one the user cannot read are answered alike, 409 with a fixed
+   * phrase, the status the repository gives a missing parent on every branch
+   * of a COPY and a MOVE that adds a node, so that the answer never tells a
+   * folder the user cannot read from none; any other failure to read it refuses. The refusal
+   * is answered as the repository answers a missing add_node: 403 for a COPY,
+   * 500 for a MOVE. A COPY of depth 0 onto an existing destination it may add
+   * to, with Overwrite, is answered 409 here: jcr's Overwrite step would
+   * remove that destination for good before creating under it, then answer
+   * 409; one whose destination the user may not remove, which jcr would leave
+   * in place and create under, gets that 409 too.
    *
+   * @param replaces true when the request's Overwrite header is not F
    * @return the refusal, or null to go on
    */
   private Response denyAdditionIfNeeded(String repoName,
                                         WebDavDestination destination,
                                         String lockTokenHeader,
                                         String ifHeader,
-                                        boolean move) {
+                                        boolean move,
+                                        boolean replaces) {
     if (destination == null) {
       return null;
     }
@@ -1967,10 +2020,14 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
       Session session = getWritingSession(repoName, destination.workspace(), lockTokens(lockTokenHeader, ifHeader));
       Node folder = (Node) session.getItem(destination.folderPath());
       if (PermissionUtil.canAddNode(folder) && PermissionUtil.canSetProperty(folder)) {
-        return null;
+        return destination.copiesTheSubtree() || !replaces ? null
+                                                           : Response.status(HTTPStatus.CONFLICT)
+                                                                     .entity(DESTINATION_NOT_REPLACED)
+                                                                     .build();
       }
-    } catch (PathNotFoundException e) {
-      return null;
+    } catch (PathNotFoundException | AccessDeniedException e) {
+      LOG.debug("Addition to {}: the destination folder is missing or unreadable", destination.folderPath(), e);
+      return Response.status(HTTPStatus.CONFLICT).entity(DESTINATION_FOLDER_NOT_FOUND).build();
     } catch (Exception e) {
       LOG.warn("Addition to {} refused: the destination folder could not be read", destination.folderPath(), e);
     }
@@ -2226,18 +2283,16 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   /**
-   * Tells whether jcr may have copied the node of a move to another workspace:
-   * it moves only on depth infinity, and after its copy it answers success, or
-   * refuses the source's removal with 409 (the source gone meanwhile), 423 (a
-   * lock) or 500 (no remove right); any other answer comes before the copy.
+   * Tells whether jcr may have copied the node of a move to another workspace,
+   * a move of depth infinity, the only one that reaches jcr
+   * ({@link #refusesDepth}): after its copy it answers success, or refuses
+   * the source's removal with 409 (the source gone meanwhile), 423 (a lock) or
+   * 500 (no remove right); any other answer comes before the copy.
    */
-  private static boolean mayHaveCopied(Response response, String depthHeader) {
+  private static boolean mayHaveCopied(Response response) {
     int status = response.getStatus();
-    if (status == HTTPStatus.CREATED || status == HTTPStatus.NO_CONTENT) {
-      return true;
-    }
-    return (depthHeader == null || INFINITY_DEPTH.equalsIgnoreCase(depthHeader))
-        && (status == HTTPStatus.CONFLICT || status == HTTPStatus.LOCKED || status == HTTPStatus.INTERNAL_ERROR);
+    return status == HTTPStatus.CREATED || status == HTTPStatus.NO_CONTENT || status == HTTPStatus.CONFLICT
+        || status == HTTPStatus.LOCKED || status == HTTPStatus.INTERNAL_ERROR;
   }
 
   private static String parentPath(String path) {
