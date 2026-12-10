@@ -148,6 +148,52 @@ public class EntityBuilderTest {
     assertEquals("target-id", attachmentEntity.getSourceID());
   }
 
+  /**
+   * A clone of an attachment keeps its sourceID, and keeps it apart from the
+   * other String fields its all-args constructor takes by position. Mutants: the
+   * clone passing null or the version in the sourceID's place, or the sourceID
+   * in another field's place.
+   */
+  @Test
+  public void clonedAttachmentKeepsItsSourceID() {
+    Attachment attachment = new Attachment();
+    attachment.setDownloadUrl("download-url");
+    attachment.setOpenUrl("open-url");
+    attachment.setVersion("version");
+    attachment.setSourceID("target-id");
+
+    Attachment clone = attachment.clone();
+
+    assertEquals(attachment, clone);
+    assertEquals("download-url", clone.getDownloadUrl());
+    assertEquals("open-url", clone.getOpenUrl());
+    assertEquals("version", clone.getVersion());
+    assertEquals("target-id", clone.getSourceID());
+  }
+
+  /**
+   * A clone of the REST entity keeps its sourceID, and keeps it apart from the
+   * other String fields its all-args constructor takes by position. Mutants: the
+   * clone passing null or the version in the sourceID's place, or the sourceID
+   * in another field's place.
+   */
+  @Test
+  public void clonedRestEntityKeepsItsSourceID() {
+    AttachmentEntity attachmentEntity = new AttachmentEntity();
+    attachmentEntity.setDownloadUrl("download-url");
+    attachmentEntity.setOpenUrl("open-url");
+    attachmentEntity.setVersion("version");
+    attachmentEntity.setSourceID("target-id");
+
+    AttachmentEntity clone = attachmentEntity.clone();
+
+    assertEquals(attachmentEntity, clone);
+    assertEquals("download-url", clone.getDownloadUrl());
+    assertEquals("open-url", clone.getOpenUrl());
+    assertEquals("version", clone.getVersion());
+    assertEquals("target-id", clone.getSourceID());
+  }
+
   private Attachment buildAttachment(String attachmentId) throws Exception {
     RepositoryService repositories = mock(RepositoryService.class, RETURNS_DEEP_STUBS);
     when(repositories.getCurrentRepository().getConfiguration().getName()).thenReturn("repository");
