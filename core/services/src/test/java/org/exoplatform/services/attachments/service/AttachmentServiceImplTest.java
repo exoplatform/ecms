@@ -44,6 +44,7 @@ import java.util.List;
 
 import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
+import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
 import javax.jcr.ItemNotFoundException;
@@ -63,6 +64,7 @@ import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.cms.documents.DocumentService;
+import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
@@ -361,6 +363,106 @@ public class AttachmentServiceImplTest {
     assertSame(linked, result);
     verify(session).checkPermission(eq(DOCUMENT_PATH), eq(PermissionType.READ));
     verify(attachmentStorage, times(1)).linkAttachmentToEntity(ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+  }
+
+  /**
+   * For an entity type whose ACL plugin counts no platform administrators'
+   * entry, a document its user reads only through that entry is answered as
+   * one they cannot read and nothing is linked; the rule reads the node the
+   * link names, for the linking user's identity. Mutant: without the gate the
+   * link is stored.
+   */
+  @Test
+  public void linkIsRefusedWhenOnlyTheAdministratorsEntryReadsForATypeThatCountsItNot() throws Exception {
+    DocumentArrival arrival = readerRuleWithoutAdministrators(false);
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID));
+
+    verify(arrival).readsWithoutAdministrators(session.getNodeByIdentifier(DOCUMENT_ID), securityIdentity);
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+  }
+
+  @Test
+  public void linkIsStoredWhenTheUserReadsWithoutTheAdministratorsEntryForATypeThatCountsItNot() throws Exception {
+    readerRuleWithoutAdministrators(true);
+    doReturn(new Attachment()).when(attachmentService).getAttachmentByIdByEntity(ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID, USER_IDENTITY_ID);
+
+    attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+
+    verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+  }
+
+  /**
+   * A type whose plugin keeps the default counts the entry, as every type did,
+   * and never asks the reader rule. Mutants: the gate applied to every type
+   * with a plugin, or a default answering true, refuses this link.
+   */
+  @Test
+  public void linkOfATypeWhosePluginKeepsTheDefaultAsksNoReaderRule() throws Exception {
+    attachmentService.addACLPlugin(new AttachmentACLPlugin() {
+      @Override
+      public String getEntityType() {
+        return ENTITY_TYPE;
+      }
+
+      @Override
+      public boolean canView(long identityId, String entityType, String entityId) {
+        return true;
+      }
+
+      @Override
+      public boolean canEdit(long identityId, String entityType, String entityId) {
+        return true;
+      }
+
+      @Override
+      public boolean canDetach(long identityId, String entityType, String entityId) {
+        return true;
+      }
+    });
+    DocumentArrival arrival = mock(DocumentArrival.class);
+    doReturn(arrival).when(attachmentService).getDocumentArrival();
+    doReturn(new Attachment()).when(attachmentService).getAttachmentByIdByEntity(ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID, USER_IDENTITY_ID);
+
+    attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+
+    verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+    verify(arrival, never()).readsWithoutAdministrators(any(), any());
+  }
+
+  /**
+   * An update adding such a document is refused before any removal or link.
+   * Mutant: without the gate in the update's checks, the unsent link is
+   * removed before the link refuses.
+   */
+  @Test
+  public void updateChangesNothingWhenANewAttachmentIsReadOnlyThroughTheAdministratorsEntry() throws Exception {
+    DocumentArrival arrival = readerRuleWithoutAdministrators(false);
+    when(attachmentStorage.getAttachmentsByEntity(ENTITY_ID, ENTITY_TYPE)).thenReturn(List.of(visible("removed")));
+
+    assertThrows(ObjectNotFoundException.class,
+                 () -> attachmentService.updateEntityAttachments(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, List.of(DOCUMENT_ID)));
+
+    verify(arrival).readsWithoutAdministrators(session.getNodeByIdentifier(DOCUMENT_ID), securityIdentity);
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+    verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * An access list the rule cannot read fails the link, nothing linked, as a
+   * node that cannot be read does. Mutant: the failure read as a refusal
+   * answers 404 for a repository error.
+   */
+  @Test
+  public void linkFailsWhenTheReaderRuleCannotReadTheAccessList() throws Exception {
+    DocumentArrival arrival = readerRuleWithoutAdministrators(false);
+    when(arrival.readsWithoutAdministrators(any(), any())).thenThrow(new RepositoryException("access list"));
+
+    assertThrows(IllegalStateException.class,
+                 () -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID));
+
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
   }
 
   /**
@@ -774,6 +876,21 @@ public class AttachmentServiceImplTest {
     attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
 
     verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, ENTITY_TYPE, "link-id");
+  }
+
+  /**
+   * @return the reader rule of a type whose ACL plugin counts no platform
+   *         administrators' entry, answering for the linking user and the
+   *         document's node
+   */
+  private DocumentArrival readerRuleWithoutAdministrators(boolean reads) throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+    when(aclPlugin.canEdit(USER_IDENTITY_ID, ENTITY_TYPE, String.valueOf(ENTITY_ID))).thenReturn(true);
+    when(aclPlugin.readsWithoutAdministrators()).thenReturn(true);
+    DocumentArrival arrival = mock(DocumentArrival.class);
+    when(arrival.readsWithoutAdministrators(session.getNodeByIdentifier(DOCUMENT_ID), securityIdentity)).thenReturn(reads);
+    doReturn(arrival).when(attachmentService).getDocumentArrival();
+    return arrival;
   }
 
   private static Attachment visible(String attachmentId) {
