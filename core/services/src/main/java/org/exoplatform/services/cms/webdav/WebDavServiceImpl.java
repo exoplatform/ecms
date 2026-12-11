@@ -147,6 +147,10 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
 
   private static final String       EXO_SYMLINK                     = "exo:symlink";
 
+  private static final Set<String>  SHORTCUT_TARGET_LOCAL_NAMES     = Set.of("uuid", "workspace", "primaryType");
+
+  private static final String       SHORTCUT_TARGET_READ_ONLY       = "A shortcut's target cannot be changed";
+
   private static final String       INFINITY_DEPTH                  = "infinity";
 
   private static final String       ADDITION_REFUSED                = "Adding documents to the destination folder is not allowed";
@@ -727,6 +731,9 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (changesAccessList(body)) {
       // The access list is changed through the permission API, never as a property
       return Response.status(HTTPStatus.FORBIDDEN).build();
+    }
+    if (changesShortcutTarget(repoPath, body)) {
+      return Response.status(HTTPStatus.CONFLICT).entity(SHORTCUT_TARGET_READ_ONLY).build();
     }
     return proppatchProperties(repoName, repoPath, lockTokenHeader, ifHeader, uriInfo, body);
   }
@@ -1703,7 +1710,11 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * who reads nothing of it gets the method's own answer, as for a path that does
    * not exist), or one whose node, a link decided as its target as the guard
    * reads it through its own session, belongs to it: DELETE included, which acts
-   * on a link's target too (its activity, the other links to it). A link whose
+   * on a link's target too (its activity, the other links to it). A MOVE of a
+   * link is refused even within its user's own personal drive, where the
+   * documents move lets a shortcut go (D-13's reach): this MOVE resolves the
+   * path's final link to its target (convertRepoPath) and moves the target,
+   * the space's document. A link whose
    * target is gone is decided by its own path; what the method then does with it
    * is left to the method's own lookup. A path not written yet is decided by its
    * nearest existing folder. A COPY or a MOVE is refused as well when its
@@ -1876,17 +1887,58 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
   }
 
   private boolean changesAccessList(HierarchicalProperty property) {
+    return namesExoProperty(property, Set.of(EXO_PERMISSIONS_LOCAL_NAME));
+  }
+
+  /**
+   * Tells whether a property update would repoint a shortcut: the target of an
+   * exo:symlink is named by its exo:uuid, exo:workspace and exo:primaryType,
+   * which its node type leaves writable. A shortcut is pointed at its target
+   * where it is created, which decides whether that document may be linked
+   * there; a property update never repoints it. The node decided is the one the
+   * update writes on, at the path the request resolved: the path's final
+   * shortcut followed to its target, so a shortcut is written on only when that
+   * target is itself a shortcut. A node whose type cannot be read is taken for
+   * a shortcut; a node the user cannot read is left to the update's own answer,
+   * which happens only when its read changes between the path's resolution
+   * (convertRepoPath, in the same session) and this read.
+   *
+   * @param repoPath the resolved path, its workspace first
+   * @param body the update
+   */
+  private boolean changesShortcutTarget(String repoPath, HierarchicalProperty body) {
+    if (!namesExoProperty(body, SHORTCUT_TARGET_LOCAL_NAMES)) {
+      return false;
+    }
+    Node node = readNode(workspaceName(repoPath), path(repoPath));
+    if (node == null) {
+      return false;
+    }
+    try {
+      return node.isNodeType(EXO_SYMLINK);
+    } catch (RepositoryException e) {
+      LOG.debug("The node type of {} could not be read: its property update is refused", repoPath, e);
+      return true;
+    }
+  }
+
+  /**
+   * @return whether a property, at any depth of an update, is an exo property
+   *         of one of the local names, whatever the namespace spelling the
+   *         client uses
+   */
+  private boolean namesExoProperty(HierarchicalProperty property, Set<String> localNames) {
     if (property == null) {
       return false;
     }
     for (HierarchicalProperty child : property.getChildren()) {
       QName name = child.getName();
       if (name != null
-          && EXO_PERMISSIONS_LOCAL_NAME.equals(name.getLocalPart())
+          && localNames.contains(name.getLocalPart())
           && (EXO_PREFIX.equals(name.getPrefix()) || StringUtils.contains(name.getNamespaceURI(), EXO_NAMESPACE_HOST))) {
         return true;
       }
-      if (changesAccessList(child)) {
+      if (namesExoProperty(child, localNames)) {
         return true;
       }
     }
