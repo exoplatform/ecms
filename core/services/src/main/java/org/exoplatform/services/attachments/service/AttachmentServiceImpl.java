@@ -34,6 +34,7 @@ import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.attachments.model.Permission;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.plugin.AttachmentACLPlugin;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
 import org.exoplatform.services.attachments.utils.EntityBuilder;
@@ -774,6 +775,22 @@ public class AttachmentServiceImpl implements AttachmentService {
     } catch (ItemNotFoundException e) {
       return true;
     }
+  }
+
+  @Override
+  public List<AttachmentLink> getAttachmentLinksByEntityType(String entityType, long afterLinkId, int limit) {
+    if (StringUtils.isBlank(entityType)) {
+      throw new IllegalArgumentException("Entity type is mandatory");
+    }
+    if (limit <= 0) {
+      throw new IllegalArgumentException("Limit must be positive");
+    }
+    return attachmentStorage.getAttachmentLinksByEntityType(entityType, afterLinkId, limit);
+  }
+
+  @Override
+  public void deleteAttachmentLink(long linkId) {
+    attachmentStorage.deleteAttachmentLink(linkId);
   }
 
   public void addAttachmentEntityTypePlugin(AttachmentEntityTypePlugin attachmentEntityTypePlugin) {
