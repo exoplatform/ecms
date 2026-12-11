@@ -65,12 +65,14 @@ import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.cms.documents.DocumentService;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
+import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
@@ -290,8 +292,10 @@ public class AttachmentServiceImplTest {
 
   private Session moveAttachment(Node attachmentNode, Node destinationFolder) throws Exception {
     doReturn(true).when(attachmentService).canEdit(anyLong(), anyString(), anyLong(), anyString());
-    Session session = mock(Session.class);
-    when(session.getNodeByUUID(ATTACHMENT_ID)).thenReturn(attachmentNode);
+    ExtendedSession session = mock(ExtendedSession.class);
+    when(session.getNodeByIdentifier(ATTACHMENT_ID)).thenReturn(attachmentNode);
+    // the space rule of a move is not under test here: its guard lets the move go
+    doReturn(mock(DocumentSpaceGuard.class)).when(attachmentService).getDocumentSpaceGuard();
     try (MockedStatic<Utils> utils = mockStatic(Utils.class, CALLS_REAL_METHODS);
         MockedStatic<EntityBuilder> entityBuilder = mockStatic(EntityBuilder.class)) {
       utils.when(() -> Utils.getSession(any(), any())).thenReturn(session);
@@ -314,7 +318,8 @@ public class AttachmentServiceImplTest {
   }
 
   private static Node folder(boolean hidden) throws Exception {
-    Node folder = mock(Node.class);
+    // the destination's add and property rights are read on the extended node, which grants them here
+    Node folder = mock(ExtendedNode.class);
     when(folder.getPath()).thenReturn(DESTINATION_PATH);
     when(folder.isNodeType(NodetypeConstant.EXO_HIDDENABLE)).thenReturn(hidden);
     return folder;
