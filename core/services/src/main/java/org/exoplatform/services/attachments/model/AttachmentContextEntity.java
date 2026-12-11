@@ -32,6 +32,8 @@ import jakarta.persistence.Table;
     + "WHERE ac.entityId = :entityId AND ac.entityType = :entityType")
 @NamedQuery(name = "AttachmentsContext.getAttachmentItemByEntity", query = "SELECT ac FROM AttachmentsContext ac "
     + "WHERE ac.entityId = :entityId AND ac.entityType = :entityType AND ac.attachmentId = :attachmentId")
+@NamedQuery(name = "AttachmentsContext.getAttachmentContextsByEntityType", query = "SELECT ac FROM AttachmentsContext ac "
+    + "WHERE ac.entityType = :entityType AND ac.id > :afterId ORDER BY ac.id ASC")
 public class AttachmentContextEntity implements Serializable {
 
   private static final long serialVersionUID = -6445215481619188461L;
