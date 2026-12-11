@@ -35,6 +35,23 @@ public class AttachmentDAO extends GenericDAOJPAImpl<AttachmentContextEntity, Lo
     return resultList == null ? Collections.emptyList() : resultList;
   }
 
+  /**
+   * @param entityType the entity type, as stored
+   * @param afterId the identifier after which the page starts
+   * @param limit the most links returned
+   * @return the links of the entity type whose identifier is greater than
+   *         the given one, in the order of their identifiers
+   */
+  public List<AttachmentContextEntity> getAttachmentContextsByEntityType(String entityType, long afterId, int limit) {
+    TypedQuery<AttachmentContextEntity> query =
+                                               getEntityManager().createNamedQuery("AttachmentsContext.getAttachmentContextsByEntityType",
+                                                                                   AttachmentContextEntity.class);
+    query.setParameter("entityType", entityType);
+    query.setParameter("afterId", afterId);
+    query.setMaxResults(limit);
+    return query.getResultList();
+  }
+
   public AttachmentContextEntity getAttachmentItemByEntity(long entityId, String entityType, String attachmentId) {
     TypedQuery<AttachmentContextEntity> query =
                                                getEntityManager().createNamedQuery("AttachmentsContext.getAttachmentItemByEntity",

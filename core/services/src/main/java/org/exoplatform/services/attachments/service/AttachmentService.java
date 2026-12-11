@@ -18,6 +18,7 @@ package org.exoplatform.services.attachments.service;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.security.Identity;
 
 import java.util.List;
@@ -188,6 +189,32 @@ public interface AttachmentService {
    * @return the registered AttachmentEntityTypePlugin
    */
   public AttachmentEntityTypePlugin getAttachmentEntityTypePlugin (String entityType);
+
+  /**
+   * Lists the links of one entity type in the order of their identifiers,
+   * after a given one: a key that pages through every link of the type and
+   * stays exact while links are removed between pages, where an offset would
+   * skip some. For an upgrade's use: no user's right is checked, and no REST
+   * endpoint reaches it.
+   *
+   * @param entityType the entity type, whatever its case
+   * @param afterLinkId the identifier after which the page starts, 0 for the
+   *          first page
+   * @param limit the most links returned, positive
+   * @return the links, in the order of their identifiers; empty past the last
+   * @throws IllegalArgumentException when the entity type is blank or the
+   *           limit is not positive
+   */
+  List<AttachmentLink> getAttachmentLinksByEntityType(String entityType, long afterLinkId, int limit);
+
+  /**
+   * Removes one link as the system, the document left untouched: no user's
+   * right is checked, for an upgrade's use only, and no REST endpoint reaches
+   * it. A link already removed is left as it is.
+   *
+   * @param linkId the link's identifier
+   */
+  void deleteAttachmentLink(long linkId);
 
   /**
    * Mark document as viewed

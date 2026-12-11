@@ -20,6 +20,7 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.services.attachments.dao.AttachmentDAO;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentContextEntity;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.utils.EntityBuilder;
 import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.cms.documents.DocumentService;
@@ -169,6 +170,22 @@ public class AttachmentStorageImpl implements AttachmentStorage {
                                                                                        entityType.toUpperCase(),
                                                                                        attachmentId);
     attachmentDAO.delete(attachmentEntity);
+  }
+
+  @Override
+  public List<AttachmentLink> getAttachmentLinksByEntityType(String entityType, long afterLinkId, int limit) {
+    return attachmentDAO.getAttachmentContextsByEntityType(entityType.toUpperCase(), afterLinkId, limit)
+                        .stream()
+                        .map(link -> new AttachmentLink(link.getId(), link.getAttachmentId(), link.getEntityId(), link.getEntityType()))
+                        .toList();
+  }
+
+  @Override
+  public void deleteAttachmentLink(long linkId) {
+    AttachmentContextEntity link = attachmentDAO.find(linkId);
+    if (link != null) {
+      attachmentDAO.delete(link);
+    }
   }
 
   private boolean checkAttachmentNodeExistence(Session session, String attachmentId) throws RepositoryException {
