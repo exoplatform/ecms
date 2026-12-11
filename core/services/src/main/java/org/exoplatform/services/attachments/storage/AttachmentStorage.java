@@ -18,6 +18,7 @@ package org.exoplatform.services.attachments.storage;
 
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentContextEntity;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 
 import javax.jcr.Session;
 import java.util.List;
@@ -43,5 +44,21 @@ public interface AttachmentStorage {
   void deleteAllEntityAttachments(AttachmentContextEntity attachmentContextEntity);
 
   void deleteAttachmentItemByIdByEntity(long entityId, String entityType, String attachmentId);
+
+  /**
+   * @param entityType the entity type, whatever its case
+   * @param afterLinkId the identifier after which the page starts
+   * @param limit the most links returned
+   * @return the links of the entity type whose identifier is greater than
+   *         the given one, in the order of their identifiers
+   */
+  List<AttachmentLink> getAttachmentLinksByEntityType(String entityType, long afterLinkId, int limit);
+
+  /**
+   * Removes a link, nothing else; a link already removed is left as it is
+   *
+   * @param linkId the link's identifier
+   */
+  void deleteAttachmentLink(long linkId);
 
 }
