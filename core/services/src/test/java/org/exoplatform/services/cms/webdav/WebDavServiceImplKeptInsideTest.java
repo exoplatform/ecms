@@ -814,6 +814,33 @@ public class WebDavServiceImplKeptInsideTest {
   }
 
   /**
+   * A MOVE of a shortcut stays refused within its user's own personal drive,
+   * where the documents move lets it go (D-13's reach): the legacy MOVE
+   * resolves the path's final shortcut to its target (convertRepoPath) and
+   * moves that target, the space's document. Mutant: a decision that lets a
+   * shortcut move within its user's personal drive answers this MOVE with the
+   * method's own answer.
+   */
+  @Test
+  public void testAMoveOfAShortcutWithinItsUsersPersonalDriveIsRefused() throws Exception {
+    when(guard.getDocumentSpace(document)).thenReturn(space);
+    ExtendedNode archive = node("archiveId");
+    when(archive.getPath()).thenReturn("/Users/m___/ma___/mar___/mary/Private/Archive");
+    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___/mary/Private/Archive", false)).thenReturn(archive);
+    when(nodeFinder.getItem("collaboration", "/Users/m___/ma___/mar___/mary/Private/Archive/report.docx", false))
+                                                                                                              .thenThrow(new PathNotFoundException("not yet"));
+    String destination = "http://localhost:8080/rest/private/jcr/repository/collaboration/Users/m___/ma___/mar___/mary"
+        + "/Private/Archive/report.docx";
+
+    Response response = webDavService.move(REPO, PERSONAL, destination, null, null, null, null, uriInfo, null);
+
+    assertEquals(HTTPStatus.FORBIDDEN, response.getStatus());
+    assertEquals(CODE, response.getEntity());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "move", "mary", "legacyWebDAV"));
+    verify(webDavService, never()).moveThroughJcr(any(), any(), any(), any(), any(), any(), any(), any(), any());
+  }
+
+  /**
    * A path not written yet, one the user cannot read, or one that cannot be
    * resolved is decided by its nearest folder: a new file under a link to a
    * folder of the space is refused

@@ -25,6 +25,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
@@ -57,6 +58,7 @@ import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
@@ -73,6 +75,8 @@ import io.meeds.social.space.security.service.SpaceSecurityService;
 public class DocumentSpaceGuardTest {
 
   private static final String           DOCUMENT_PATH = "/Groups/spaces/marketing/Documents/a.docx";
+
+  private static final String           MARY_HOME     = "/Users/m___/ma___/mar___/mary";
 
   @Mock
   private SpaceService                  spaceService;
@@ -519,6 +523,110 @@ public class DocumentSpaceGuardTest {
     keepDocumentsInside(true);
     guard.checkCanLeaveSpace(node(DOCUMENT_PATH), node("/Groups/spaces/marketing/Documents"), "copy");
     audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
+
+  /**
+   * D-13's reach: a shortcut to a space's document lying in its mover's
+   * personal drive moves within that drive, to its root or to any folder
+   * under it. Mutants: without the exemption, without the drive root as a
+   * destination, or comparing paths by prefix without their separator, one of
+   * these moves is refused or the sibling folder is allowed.
+   */
+  @Test
+  public void testAShortcutMovesWithinItsMoversPersonalDrive() throws Exception {
+    keepDocumentsInside(true);
+    personalDrive("mary", MARY_HOME);
+    ExtendedNode shortcut = shortcut(MARY_HOME + "/Private/Shared/a.docx", node(DOCUMENT_PATH));
+
+    assertNull(guard.getLeftKeptInsideSpaceOnMove(shortcut, node(MARY_HOME + "/Private/Archive/2026"), "mary"));
+    assertNull(guard.getLeftKeptInsideSpaceOnMove(shortcut, node(MARY_HOME + "/Private"), "mary"));
+    assertEquals(space, guard.getLeftKeptInsideSpaceOnMove(shortcut, node(MARY_HOME + "/PrivateArchive"), "mary"));
+  }
+
+  /**
+   * Out of the personal drive, the shortcut is decided as its target: another
+   * user's drive, the mover's home outside its Private folder, another space,
+   * a folder shortcut in the drive leading to another space, and a
+   * destination that cannot be read are all outside the space. Mutant:
+   * without following the folder shortcut, the move into it is allowed.
+   */
+  @Test
+  public void testAShortcutLeavingItsMoversPersonalDriveIsDecidedAsItsTarget() throws Exception {
+    keepDocumentsInside(true);
+    personalDrive("mary", MARY_HOME);
+    ExtendedNode shortcut = shortcut(MARY_HOME + "/Private/Shared/a.docx", node(DOCUMENT_PATH));
+    ExtendedNode salesFolder = node("/Groups/spaces/sales/Documents/folder");
+    ExtendedNode toSales = node(MARY_HOME + "/Private/to-sales");
+    when(linkManager.isLink(toSales)).thenReturn(true);
+    when(linkManager.getTarget(toSales, true)).thenReturn(salesFolder);
+
+    for (ExtendedNode destination : new ExtendedNode[] { node("/Users/j___/jo___/joh___/john/Private/folder"),
+                                                          node(MARY_HOME + "/Public"),
+                                                          node("/Groups/spaces/sales/Documents"),
+                                                          toSales,
+                                                          null }) {
+      assertEquals(space, guard.getLeftKeptInsideSpaceOnMove(shortcut, destination, "mary"));
+    }
+  }
+
+  /**
+   * The drive is the mover's: a shortcut in someone else's personal drive, or
+   * outside the mover's Private folder, is decided as its target, and so is a
+   * move with no user. Mutant: without the shortcut's own path checked, the
+   * shortcut in the mover's Public folder moves into their drive.
+   */
+  @Test
+  public void testOnlyAShortcutInTheMoversOwnPersonalDriveIsExempt() throws Exception {
+    keepDocumentsInside(true);
+    personalDrive("mary", MARY_HOME);
+    personalDrive("john", "/Users/j___/jo___/joh___/john");
+    ExtendedNode marysShortcut = shortcut(MARY_HOME + "/Private/Shared/a.docx", node(DOCUMENT_PATH));
+    ExtendedNode publicShortcut = shortcut(MARY_HOME + "/Public/a.docx", node(DOCUMENT_PATH));
+
+    assertEquals(space, guard.getLeftKeptInsideSpaceOnMove(marysShortcut, node(MARY_HOME + "/Private/Archive"), "john"));
+    assertEquals(space, guard.getLeftKeptInsideSpaceOnMove(publicShortcut, node(MARY_HOME + "/Private/Archive"), "mary"));
+    assertEquals(space, guard.getLeftKeptInsideSpaceOnMove(marysShortcut, node(MARY_HOME + "/Private/Archive"), " "));
+    assertEquals(space, guard.getLeftKeptInsideSpaceOnMove(marysShortcut, node(MARY_HOME + "/Private/Archive"), null));
+  }
+
+  /**
+   * A home that cannot be read leaves the shortcut decided as its target: the
+   * move is refused
+   */
+  @Test
+  public void testAShortcutWhoseMoversHomeCannotBeReadIsDecidedAsItsTarget() throws Exception {
+    keepDocumentsInside(true);
+    when(nodeHierarchyCreator.getUserNode(any(SessionProvider.class), eq("mary"))).thenThrow(new RepositoryException("home"));
+    ExtendedNode shortcut = shortcut(MARY_HOME + "/Private/Shared/a.docx", node(DOCUMENT_PATH));
+
+    assertEquals(space, guard.getLeftKeptInsideSpaceOnMove(shortcut, node(MARY_HOME + "/Private/Archive"), "mary"));
+  }
+
+  /**
+   * A move the space rule does not refuse reads no home, and a move inside
+   * the space stays allowed whoever moves it
+   */
+  @Test
+  public void testAMoveTheSpaceRuleAllowsReadsNoHome() throws Exception {
+    keepDocumentsInside(true);
+
+    assertNull(guard.getLeftKeptInsideSpaceOnMove(node(DOCUMENT_PATH), node("/Groups/spaces/marketing/Documents/folder"), "mary"));
+    assertNull(guard.getLeftKeptInsideSpaceOnMove(node(MARY_HOME + "/Private/a.docx"),
+                                                  node("/Groups/spaces/sales/Documents"),
+                                                  "mary"));
+    verify(nodeHierarchyCreator, never()).getUserNode(any(), any());
+  }
+
+  private void personalDrive(String username, String home) throws Exception {
+    ExtendedNode userNode = node(home);
+    when(nodeHierarchyCreator.getUserNode(any(SessionProvider.class), eq(username))).thenReturn(userNode);
+  }
+
+  private ExtendedNode shortcut(String path, ExtendedNode target) throws Exception {
+    ExtendedNode shortcut = node(path);
+    when(linkManager.isLink(shortcut)).thenReturn(true);
+    when(linkManager.getTarget(shortcut, true)).thenReturn(target);
+    return shortcut;
   }
 
   private void keepDocumentsInside(boolean keptInside) throws Exception {
