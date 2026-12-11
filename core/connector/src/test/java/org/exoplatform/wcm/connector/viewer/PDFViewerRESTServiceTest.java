@@ -35,10 +35,13 @@ import static org.mockito.Mockito.when;
 import java.io.File;
 import java.io.InputStream;
 import java.io.Serializable;
+import java.util.List;
 
 import javax.jcr.AccessDeniedException;
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
+import javax.jcr.Property;
+import javax.jcr.RepositoryException;
 import javax.ws.rs.core.CacheControl;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
@@ -53,6 +56,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.services.cache.CacheService;
 import org.exoplatform.services.cache.ExoCache;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
@@ -62,6 +66,7 @@ import org.exoplatform.services.pdfviewer.PDFViewerService;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
@@ -84,6 +89,9 @@ public class PDFViewerRESTServiceTest {
   @Mock
   private ExoCache<Serializable, Object> pdfCache;
 
+  @Mock
+  private TrashService                trashService;
+
   private MockedStatic<WCMCoreUtils>  wcmCoreUtils;
 
   private PDFViewerRESTService        pdfViewerRESTService;
@@ -92,6 +100,7 @@ public class PDFViewerRESTServiceTest {
   public void setUp() throws Exception {
     wcmCoreUtils = mockStatic(WCMCoreUtils.class);
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(PDFViewerService.class)).thenReturn(null);
+    wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(trashService);
     when(cacheService.getCacheInstance(anyString())).thenReturn(pdfCache);
     when(repositoryService.getCurrentRepository()).thenReturn(repository);
     RepositoryEntry repositoryEntry = mock(RepositoryEntry.class);
@@ -292,6 +301,193 @@ public class PDFViewerRESTServiceTest {
     assertEquals(Response.Status.UNAUTHORIZED.getStatusCode(), response.getStatus());
     assertNoStore(response);
     verify(repository, never()).login(any(String.class));
+  }
+
+  @Test
+  public void testThePdfFileOfADocumentInTheTrashIsNotFoundForAUser() throws Exception {
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("uuid")).thenReturn(node);
+    when(trashService.isInTrash(node)).thenReturn(true);
+    PDFViewerRESTService service = spy(pdfViewerRESTService);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    Response response = service.getPDFFile("repository", WORKSPACE, "uuid");
+
+    assertNoStore(response);
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    assertEquals("Document not found", response.getEntity());
+    verify(service, never()).getPDFDocumentFile(any(), anyString());
+    verify(session).logout();
+  }
+
+  @Test
+  public void testThePdfFileOfADocumentInTheTrashIsAnsweredToAnAdministrator() throws Exception {
+    File pdf = File.createTempFile("pdfviewer-file", ".pdf");
+    pdf.deleteOnExit();
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("uuid")).thenReturn(node);
+    when(trashService.isInTrash(node)).thenReturn(true);
+    PDFViewerRESTService service = spy(pdfViewerRESTService);
+    doReturn(pdf).when(service).getPDFDocumentFile(node, "repository");
+    ConversationState.setCurrent(new ConversationState(administrator()));
+
+    try (MockedStatic<Utils> utils = mockStatic(Utils.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+      utils.when(() -> Utils.getTitle(node)).thenReturn("document.pdf");
+      Response response = service.getPDFFile("repository", WORKSPACE, "uuid");
+
+      assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      ((InputStream) response.getEntity()).close();
+    }
+  }
+
+  @Test
+  public void testAPageOfADocumentInTheTrashIsNotFoundForAUser() throws Exception {
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("uuid")).thenReturn(node);
+    when(trashService.isInTrash(node)).thenReturn(true);
+    when(pdfCache.get(any())).thenReturn("/internal/path/page.png");
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    Response response = pdfViewerRESTService.getCoverImage("repository", WORKSPACE, "uuid", "1", "0", "1.0");
+
+    assertNoStore(response);
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    assertNull(response.getEntity());
+    verify(session).logout();
+  }
+
+  @Test
+  public void testAPageOfADocumentInTheTrashIsAnsweredToAnAdministrator() throws Exception {
+    File page = File.createTempFile("pdfviewer-page", ".png");
+    page.deleteOnExit();
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("uuid")).thenReturn(node);
+    when(trashService.isInTrash(node)).thenReturn(true);
+    when(pdfCache.get(any())).thenReturn(page.getPath());
+    ConversationState.setCurrent(new ConversationState(administrator()));
+
+    Response response = pdfViewerRESTService.getCoverImage("repository", WORKSPACE, "uuid", "1", "0", "1.0");
+
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    ((InputStream) response.getEntity()).close();
+  }
+
+  @Test
+  public void testThePdfFileOfADocumentThatCannotBeTestedForTheTrashIsNotFound() throws Exception {
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("uuid")).thenReturn(node);
+    when(trashService.isInTrash(node)).thenThrow(new RepositoryException("down"));
+    PDFViewerRESTService service = spy(pdfViewerRESTService);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    Response response = service.getPDFFile("repository", WORKSPACE, "uuid");
+
+    assertNoStore(response);
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    assertEquals("Document not found", response.getEntity());
+    verify(service, never()).getPDFDocumentFile(any(), anyString());
+    verify(session).logout();
+  }
+
+  @Test
+  public void testAPageOfADocumentThatCannotBeTestedForTheTrashIsNotFound() throws Exception {
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("uuid")).thenReturn(node);
+    when(trashService.isInTrash(node)).thenThrow(new RepositoryException("down"));
+    when(pdfCache.get(any())).thenReturn("/internal/path/page.png");
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    Response response = pdfViewerRESTService.getCoverImage("repository", WORKSPACE, "uuid", "1", "0", "1.0");
+
+    assertNoStore(response);
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    assertNull(response.getEntity());
+    verify(session).logout();
+  }
+
+  @Test
+  public void testThePdfFileOfAVersionOfADocumentInTheTrashIsNotFoundForAUser() throws Exception {
+    versionOf(documentInTheTrash());
+    PDFViewerRESTService service = spy(pdfViewerRESTService);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    Response response = service.getPDFFile("repository", WORKSPACE, "uuid");
+
+    assertNoStore(response);
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    verify(service, never()).getPDFDocumentFile(any(), anyString());
+  }
+
+  @Test
+  public void testAPageOfAVersionOfADocumentInTheTrashIsNotFoundForAUser() throws Exception {
+    versionOf(documentInTheTrash());
+    when(pdfCache.get(any())).thenReturn("/internal/path/page.png");
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    Response response = pdfViewerRESTService.getCoverImage("repository", WORKSPACE, "uuid", "1", "0", "1.0");
+
+    assertNoStore(response);
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    assertNull(response.getEntity());
+  }
+
+  @Test
+  public void testThePdfFileOfAVersionWhoseDocumentCannotBeFoundIsNotFoundForAUser() throws Exception {
+    versionOf(mock(Node.class));
+    when(session.getNodeByUUID("versioned-uuid")).thenThrow(new ItemNotFoundException());
+    PDFViewerRESTService service = spy(pdfViewerRESTService);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    Response response = service.getPDFFile("repository", WORKSPACE, "uuid");
+
+    assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+    verify(service, never()).getPDFDocumentFile(any(), anyString());
+  }
+
+  @Test
+  public void testThePdfFileOfAVersionOfADocumentInTheTrashIsAnsweredToAnAdministrator() throws Exception {
+    File pdf = File.createTempFile("pdfviewer-version", ".pdf");
+    pdf.deleteOnExit();
+    Node version = versionOf(documentInTheTrash());
+    PDFViewerRESTService service = spy(pdfViewerRESTService);
+    doReturn(pdf).when(service).getPDFDocumentFile(version, "repository");
+    ConversationState.setCurrent(new ConversationState(administrator()));
+
+    try (MockedStatic<Utils> utils = mockStatic(Utils.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+      utils.when(() -> Utils.getTitle(version)).thenReturn("document.pdf");
+      Response response = service.getPDFFile("repository", WORKSPACE, "uuid");
+
+      assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      ((InputStream) response.getEntity()).close();
+    }
+  }
+
+  /** A document in the trash. */
+  private Node documentInTheTrash() throws Exception {
+    Node document = mock(Node.class);
+    when(trashService.isInTrash(document)).thenReturn(true);
+    return document;
+  }
+
+  /**
+   * A version of the given document, as the viewers meet it: a frozen node,
+   * which lives under the version storage and holds the identifier of the node
+   * it versions.
+   */
+  private Node versionOf(Node document) throws Exception {
+    Property versionedUuid = mock(Property.class);
+    when(versionedUuid.getString()).thenReturn("versioned-uuid");
+    Node version = mock(Node.class);
+    when(version.isNodeType("nt:frozenNode")).thenReturn(true);
+    when(version.getProperty("jcr:frozenUuid")).thenReturn(versionedUuid);
+    when(version.getSession()).thenReturn(session);
+    when(session.getNodeByUUID("versioned-uuid")).thenReturn(document);
+    when(session.getNodeByUUID("uuid")).thenReturn(version);
+    return version;
+  }
+
+  private static Identity administrator() {
+    return new Identity("root", List.of(new MembershipEntry("/platform/administrators", "member")));
   }
 
   private static void assertNoStore(Response response) {
