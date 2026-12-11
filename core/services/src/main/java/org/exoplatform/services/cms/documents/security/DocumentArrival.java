@@ -682,9 +682,43 @@ public class DocumentArrival {
       path = session.getLocationFactory().parseAbsPath(origin.path()).getInternalPath();
     }
     String workspace = origin.workspace() == null ? session.getWorkspace().getName() : origin.workspace();
+    return readsWithoutAdministrators(workspace, node, actor, path);
+  }
+
+  /**
+   * Tells whether a user reads a node where it stands without the
+   * {@link #ADMINISTRATORS} entry, the rule {@link #readsAtSource} applies to
+   * an arriving node: the node's own list as it stands, that entry left out,
+   * tested for the user's identity through the access manager of the node's
+   * workspace at the node's own path, as a session of that user checks a read,
+   * with no session of theirs. The user's ownership counts as in such a
+   * session: in their own personal folder only. A link is read as itself,
+   * never as its target.
+   *
+   * @param node a node, read through any session
+   * @param identity the user's identity, its memberships resolved; null reads
+   *          nothing
+   * @return true when the user reads the node through an entry other than
+   *         {@link #ADMINISTRATORS}
+   * @throws RepositoryException when the node's list, its path or the access
+   *           manager cannot be read
+   */
+  public boolean readsWithoutAdministrators(Node node, Identity identity) throws RepositoryException {
+    if (identity == null) {
+      return false;
+    }
+    ExtendedSession session = (ExtendedSession) node.getSession();
+    QPath path = session.getLocationFactory().parseAbsPath(node.getPath()).getInternalPath();
+    return readsWithoutAdministrators(session.getWorkspace().getName(), (ExtendedNode) node, identity, path);
+  }
+
+  private boolean readsWithoutAdministrators(String workspace,
+                                             ExtendedNode node,
+                                             Identity identity,
+                                             QPath path) throws RepositoryException {
     return getAccessManager(workspace).hasPermission(withoutAdministrators(node.getACL()),
                                                      new String[] { PermissionType.READ },
-                                                     actor,
+                                                     identity,
                                                      path);
   }
 

@@ -73,7 +73,12 @@ public interface AttachmentService {
    * @param attachmentId attachment jcr uuid to be linked
    * @return the linked {@link Attachment}
    * @throws IllegalAccessException when user is not allowed to edit the entity
-   * @throws ObjectNotFoundException when the attachment does not exist or the user can't read it
+   * @throws ObjectNotFoundException when the attachment does not exist or the
+   *           user can't read it, a shortcut read as itself; for an entity type
+   *           whose
+   *           {@link org.exoplatform.services.attachments.plugin.AttachmentACLPlugin#readsWithoutAdministrators}
+   *           answers true, when the user reads it only through the platform
+   *           administrators' entry
    */
   Attachment linkAttachmentToEntity(long userIdentityId,
                                     long entityId,
@@ -89,8 +94,10 @@ public interface AttachmentService {
    * @param entityId entity id
    * @param entityType entity type
    * @param attachmentIds list of {@link Attachment} jcr uuid.
-   * @throws ObjectNotFoundException when the attachment identified by its jcr
-   *           uuid is not found
+   * @throws ObjectNotFoundException when an attachment added to the list is
+   *           not found or the user can't read it, as
+   *           {@link #linkAttachmentToEntity} decides it, before any removal or
+   *           link
    * @throws IllegalAccessException when user is not allowed to access the entity
    */
   void updateEntityAttachments(long userIdentityId,

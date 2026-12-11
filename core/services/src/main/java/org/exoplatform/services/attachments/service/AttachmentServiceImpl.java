@@ -41,6 +41,7 @@ import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.cms.documents.DocumentService;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
+import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
@@ -140,7 +141,7 @@ public class AttachmentServiceImpl implements AttachmentService {
 
     // Both rights are checked before the entity type plugin prepares the link
     checkCanEditEntity(userIdentityId, entityType, entityId);
-    checkCanReadAttachment(attachmentId);
+    checkCanReadAttachment(entityType, attachmentId, userIdentity);
 
     List<String> attachmentIds = getAttachmentEntityTypePlugin(entityType).getlinkedAttachments(entityType,
                                                                                                entityId,
@@ -190,8 +191,9 @@ public class AttachmentServiceImpl implements AttachmentService {
                                                  .toList();
     if (!newAttachmentIds.isEmpty()) {
       checkCanEditEntity(userIdentityId, entityType, entityId);
+      Identity userIdentity = identityManager.getIdentity(String.valueOf(userIdentityId));
       for (String newAttachmentId : newAttachmentIds) {
-        checkCanReadAttachment(newAttachmentId);
+        checkCanReadAttachment(entityType, newAttachmentId, userIdentity);
       }
     }
     // delete removed attachments, except the ones the user can't see: the list
@@ -298,7 +300,23 @@ public class AttachmentServiceImpl implements AttachmentService {
     return userAcl;
   }
 
-  private void checkCanReadAttachment(String attachmentId) throws ObjectNotFoundException {
+  /**
+   * Checks that a user may link a document to an entity: the current session
+   * reads its node, a shortcut read as itself; for an entity type whose
+   * {@link AttachmentACLPlugin#readsWithoutAdministrators} answers true, the
+   * user also reads that node without the platform administrators' entry. A
+   * node read only through that entry is answered as one the user cannot read.
+   *
+   * @param entityType the type of the entity linked to
+   * @param attachmentId the node's identifier
+   * @param user the user who links it; null reads nothing where the
+   *          administrators' entry is not counted
+   * @throws ObjectNotFoundException when the node does not exist or the user
+   *           cannot read it
+   * @throws IllegalStateException when the node or its access list cannot be
+   *           read
+   */
+  private void checkCanReadAttachment(String entityType, String attachmentId, Identity user) throws ObjectNotFoundException {
     boolean canRead;
     try {
       canRead = checkAttachmentJCRPermission(attachmentId, PermissionType.READ);
@@ -308,8 +326,37 @@ public class AttachmentServiceImpl implements AttachmentService {
       }
       throw e;
     }
+    if (canRead && isReadWithoutAdministrators(entityType)) {
+      canRead = readsWithoutAdministrators(attachmentId, user);
+    }
     if (!canRead) {
       throw new ObjectNotFoundException("Attachment with id " + attachmentId + " not found");
+    }
+  }
+
+  /**
+   * @return whether the ACL plugin of an entity type counts no platform
+   *         administrators' entry as its user's read; false for a type with no
+   *         ACL plugin
+   */
+  private boolean isReadWithoutAdministrators(String entityType) {
+    AttachmentACLPlugin attachmentACLPlugin = findAclPlugin(entityType);
+    return attachmentACLPlugin != null && attachmentACLPlugin.readsWithoutAdministrators();
+  }
+
+  /**
+   * @return whether a user reads a node, read as itself through the current
+   *         session, without the platform administrators' entry
+   */
+  private boolean readsWithoutAdministrators(String attachmentId, Identity user) {
+    try {
+      Session session = Utils.getSession(sessionProviderService, repositoryService);
+      Node attachmentNode = ((ExtendedSession) session).getNodeByIdentifier(attachmentId);
+      org.exoplatform.services.security.Identity identity = user == null ? null
+                                                                          : getUserAcl().getUserIdentity(user.getRemoteId());
+      return getDocumentArrival().readsWithoutAdministrators(attachmentNode, identity);
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Can't read the access list of attachment node with id " + attachmentId, e);
     }
   }
 
@@ -738,6 +785,14 @@ public class AttachmentServiceImpl implements AttachmentService {
    */
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
     return DocumentSpaceGuard.getInstance();
+  }
+
+  /**
+   * @return the reader rule a link of an entity type that counts no platform
+   *         administrators' entry is checked with
+   */
+  protected DocumentArrival getDocumentArrival() {
+    return DocumentArrival.getInstance();
   }
 
   public AttachmentEntityTypePlugin getAttachmentEntityTypePlugin (String entityType) {
