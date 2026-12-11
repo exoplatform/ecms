@@ -1,6 +1,7 @@
 package org.exoplatform.services.attachments.service;
 
 import static org.exoplatform.services.wcm.core.NodetypeConstant.*;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
@@ -12,6 +13,8 @@ import javax.jcr.*;
 import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.impl.core.NodeImpl;
+import jakarta.persistence.NamedQuery;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -28,6 +31,8 @@ import org.exoplatform.component.test.ConfiguredBy;
 import org.exoplatform.component.test.ContainerScope;
 import org.exoplatform.services.attachments.dao.AttachmentDAO;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.model.AttachmentContextEntity;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
 import org.exoplatform.services.attachments.storage.AttachmentStorageImpl;
 import org.exoplatform.services.attachments.utils.Utils;
@@ -125,6 +130,100 @@ public class AttachmentServiceTest extends BaseExoTestCase {
     staticMocks.forEach(MockedStatic::close);
     super.tearDown();
     end();
+  }
+
+  /**
+   * The links of one entity type, paged by key on the real engine: that type
+   * only, whatever the case asked, in the order of their identifiers, a page
+   * of at most the limit, starting after the key, and a removal of a page's
+   * links between pages skips no link. Mutants: the type or the key left out
+   * of the query, the order inverted (ac.id DESC) or on the document's
+   * identifier (ac.attachmentId ASC), the limit ignored, or the type asked as
+   * typed. Another order this fixture happens to share passes here, and so
+   * does a query with no order at all: HSQLDB returns these rows in key order
+   * without it. The next test pins the order clause on the query itself.
+   */
+  @Test
+  public void testTheLinksOfAnEntityTypeArePagedByKey() {
+    String type = "keysetworkflow";
+    String other = "keysettask";
+    try {
+      for (String name : List.of("e", "d", "c", "b", "a")) {
+        attachmentStorage.linkAttachmentToEntity(1, type, "document-" + name);
+        attachmentStorage.linkAttachmentToEntity(1, other, "document-" + name);
+      }
+
+      List<AttachmentLink> all = attachmentService.getAttachmentLinksByEntityType("KeysetWorkflow", 0, 200);
+      assertEquals(List.of("document-e", "document-d", "document-c", "document-b", "document-a"), attachmentIds(all));
+      assertTrue(all.stream().allMatch(link -> "KEYSETWORKFLOW".equals(link.entityType()) && link.entityId() == 1));
+
+      List<AttachmentLink> first = attachmentService.getAttachmentLinksByEntityType(type, 0, 2);
+      assertEquals(List.of("document-e", "document-d"), attachmentIds(first));
+      assertEquals(List.of("document-c", "document-b"),
+                   attachmentIds(attachmentService.getAttachmentLinksByEntityType(type, first.get(1).id(), 2)));
+
+      first.forEach(link -> attachmentService.deleteAttachmentLink(link.id()));
+      List<AttachmentLink> second = attachmentService.getAttachmentLinksByEntityType(type, first.get(1).id(), 2);
+      assertEquals(List.of("document-c", "document-b"), attachmentIds(second));
+      List<AttachmentLink> third = attachmentService.getAttachmentLinksByEntityType(type, second.get(1).id(), 2);
+      assertEquals(List.of("document-a"), attachmentIds(third));
+      assertTrue(attachmentService.getAttachmentLinksByEntityType(type, third.get(0).id(), 2).isEmpty());
+      assertEquals(5, attachmentService.getAttachmentLinksByEntityType(other, 0, 200).size());
+    } finally {
+      removeLinks(type);
+      removeLinks(other);
+    }
+  }
+
+  /**
+   * The page's order is the query's own ORDER BY on the identifier: HSQLDB
+   * returns these rows in key order without it, so the engine run above cannot
+   * tell it is there, and MySQL and PostgreSQL promise no order without it.
+   * Mutant: the clause dropped.
+   */
+  @Test
+  public void testTheLinksOfAnEntityTypeAreOrderedByTheirIdentifierInTheQuery() {
+    NamedQuery query = Arrays.stream(AttachmentContextEntity.class.getAnnotationsByType(NamedQuery.class))
+                             .filter(namedQuery -> "AttachmentsContext.getAttachmentContextsByEntityType".equals(namedQuery.name()))
+                             .findFirst()
+                             .orElseThrow();
+    assertTrue(query.query(), query.query().endsWith(" ORDER BY ac.id ASC"));
+  }
+
+  /**
+   * A link removed by its identifier is that link only; one already removed is
+   * left as it is. Mutant: a removal that does nothing keeps the link.
+   */
+  @Test
+  public void testALinkIsRemovedByItsIdentifierOnly() {
+    String type = "removalworkflow";
+    try {
+      attachmentStorage.linkAttachmentToEntity(1, type, "document-kept");
+      attachmentStorage.linkAttachmentToEntity(1, type, "document-removed");
+      AttachmentLink removed = attachmentService.getAttachmentLinksByEntityType(type, 0, 200).get(1);
+
+      attachmentService.deleteAttachmentLink(removed.id());
+      attachmentService.deleteAttachmentLink(removed.id());
+
+      assertEquals(List.of("document-kept"), attachmentIds(attachmentService.getAttachmentLinksByEntityType(type, 0, 200)));
+    } finally {
+      removeLinks(type);
+    }
+  }
+
+  @Test
+  public void testTheLinksOfAnEntityTypeNeedATypeAndAPositiveLimit() {
+    assertThrows(IllegalArgumentException.class, () -> attachmentService.getAttachmentLinksByEntityType(" ", 0, 200));
+    assertThrows(IllegalArgumentException.class, () -> attachmentService.getAttachmentLinksByEntityType("workflow", 0, 0));
+  }
+
+  private static List<String> attachmentIds(List<AttachmentLink> links) {
+    return links.stream().map(AttachmentLink::attachmentId).toList();
+  }
+
+  private void removeLinks(String type) {
+    attachmentStorage.getAttachmentLinksByEntityType(type, 0, 200)
+                     .forEach(link -> attachmentStorage.deleteAttachmentLink(link.id()));
   }
 
   @Test
