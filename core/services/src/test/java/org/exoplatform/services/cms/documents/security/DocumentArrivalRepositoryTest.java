@@ -543,6 +543,51 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
   }
 
   /**
+   * A node where it stands, read without the platform administrators' entry:
+   * a platform administrator holding every membership type of the group reads
+   * nothing through that entry alone, a user named on the list reads it, an
+   * entry naming one membership type of the group is a share and counts for
+   * its holders only, and a user no one identified reads nothing. Mutants: the
+   * entry kept, the typed entry left out too, or a missing identity read as
+   * one who reads everything.
+   */
+  public void testANodeWhereItStandsIsReadWithoutTheAdministratorsEntry() throws Exception {
+    DocumentArrival arrival = newArrival();
+    Identity administrator = identity("root", "manager:/platform/administrators", "member:/platform/administrators");
+    created("marry", SOURCE + "/standing", list("marry", ALL, "*:/platform/administrators", ALL));
+    Node standing = (Node) session.getItem(SOURCE + "/standing");
+
+    assertFalse(arrival.readsWithoutAdministrators(standing, administrator));
+    assertTrue(arrival.readsWithoutAdministrators(standing, identity("marry")));
+    assertFalse(arrival.readsWithoutAdministrators(standing, null));
+
+    created("marry",
+            SOURCE + "/shared",
+            list("marry", ALL, "manager:/platform/administrators", List.of("read"), "*:/platform/administrators", ALL));
+    Node shared = (Node) session.getItem(SOURCE + "/shared");
+
+    assertTrue(arrival.readsWithoutAdministrators(shared, administrator));
+    assertFalse(arrival.readsWithoutAdministrators(shared, identity("james", "member:/platform/administrators")));
+  }
+
+  /**
+   * The owner counts where a session of theirs counts them: at the node's own
+   * path, in their own personal folder only. Mutant: no path given to the
+   * access manager, the owner of a document in their personal folder reads
+   * nothing of it.
+   */
+  public void testANodeWhereItStandsIsReadByItsOwnerInTheirPersonalFolderOnly() throws Exception {
+    DocumentArrival arrival = newArrival();
+    createdOwneable("john", personal + "/mine", list("marry", List.of("read"), "*:/platform/administrators", ALL));
+
+    assertTrue(arrival.readsWithoutAdministrators((Node) session.getItem(personal + "/mine"), identity("john")));
+
+    session.getWorkspace().move(personal + "/mine", SOURCE + "/mine");
+
+    assertFalse(arrival.readsWithoutAdministrators((Node) session.getItem(SOURCE + "/mine"), identity("john")));
+  }
+
+  /**
    * The same owneable node coming from outside its owner's personal folder is
    * one they do not read: it keeps its list.
    */
