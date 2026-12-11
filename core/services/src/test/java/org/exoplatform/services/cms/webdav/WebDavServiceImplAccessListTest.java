@@ -21,6 +21,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -35,6 +36,7 @@ import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -74,13 +76,15 @@ public class WebDavServiceImplAccessListTest {
 
   private Node                document;
 
+  private NodeFinder          nodeFinder;
+
   @Before
   public void setUp() throws Exception {
     webDavService = mock(WebDavServiceImpl.class, withSettings().defaultAnswer(CALLS_REAL_METHODS));
     ExoFeatureService featureService = mock(ExoFeatureService.class);
     when(featureService.isActiveFeature(anyString())).thenReturn(true);
     setField("exoFeatureService", featureService);
-    NodeFinder nodeFinder = mock(NodeFinder.class);
+    nodeFinder = mock(NodeFinder.class);
     setField("nodeFinder", nodeFinder);
     RepositoryService repositoryService = mock(RepositoryService.class);
     setField("repositoryService", repositoryService);
@@ -140,6 +144,97 @@ public class WebDavServiceImplAccessListTest {
     body.addChild(set);
 
     assertSame(applied, webDavService.proppatch("repository", REPO_PATH, null, null, null, body));
+  }
+
+  /**
+   * A shortcut's target is set where it is created: setting or removing its
+   * exo:uuid, exo:workspace or exo:primaryType, whatever the namespace
+   * spelling, answers 409 and writes nothing. The update writes on the node
+   * the request's path resolves to, its final shortcut followed one level, so
+   * this node is a shortcut when the path's shortcut points at a shortcut.
+   * Mutants: without the refusal, or without one of the three names, a
+   * repointing update is applied.
+   */
+  @Test
+  public void testProppatchOfAShortcutsTargetIsRefused() throws Exception {
+    when(document.isNode()).thenReturn(true);
+    when(document.isNodeType("exo:symlink")).thenReturn(true);
+    for (String localName : List.of("uuid", "workspace", "primaryType")) {
+      for (QName name : List.of(new QName("http://www.exoplatform.com/jcr/exo/1.0", localName, "exo"),
+                                new QName("http://www.exoplatform.com/jcr/exo/1.0", localName, "x"),
+                                new QName("exo:", localName, "exo"))) {
+        for (String update : List.of("set", "remove")) {
+          Response response = webDavService.proppatch("repository", REPO_PATH, null, null, null, update(update, name));
+
+          assertEquals(update + " " + name, HTTPStatus.CONFLICT, response.getStatus());
+          assertEquals("A shortcut's target cannot be changed", response.getEntity());
+        }
+      }
+    }
+    verify(webDavService, never()).proppatchProperties(any(), any(), any(), any(), any(), any());
+  }
+
+  /**
+   * The same names on a node that is not a shortcut, and another property of
+   * a shortcut, are applied. Mutant: refusing by the name alone refuses the
+   * document's update.
+   */
+  @Test
+  public void testProppatchOfTheTargetNamesOnADocumentOrOfAShortcutsTitleIsApplied() throws Exception {
+    when(document.isNode()).thenReturn(true);
+    Response applied = Response.ok().build();
+    doReturn(applied).when(webDavService).proppatchProperties(any(), any(), any(), any(), any(), any());
+    QName uuid = new QName("http://www.exoplatform.com/jcr/exo/1.0", "uuid", "exo");
+
+    assertSame(applied, webDavService.proppatch("repository", REPO_PATH, null, null, null, update("set", uuid)));
+
+    when(document.isNodeType("exo:symlink")).thenReturn(true);
+    QName title = new QName("http://www.exoplatform.com/jcr/exo/1.0", "title", "exo");
+    assertSame(applied, webDavService.proppatch("repository", REPO_PATH, null, null, null, update("set", title)));
+  }
+
+  /**
+   * A node whose type cannot be read is taken for a shortcut. Mutant: the
+   * unreadable type read as a document's applies the update.
+   */
+  @Test
+  public void testProppatchOfTheTargetNamesOnANodeOfUnknownTypeIsRefused() throws Exception {
+    when(document.isNode()).thenReturn(true);
+    when(document.isNodeType("exo:symlink")).thenThrow(new RepositoryException("type"));
+    QName uuid = new QName("http://www.exoplatform.com/jcr/exo/1.0", "uuid", "exo");
+
+    Response response = webDavService.proppatch("repository", REPO_PATH, null, null, null, update("set", uuid));
+
+    assertEquals(HTTPStatus.CONFLICT, response.getStatus());
+    verify(webDavService, never()).proppatchProperties(any(), any(), any(), any(), any(), any());
+  }
+
+  /**
+   * A node the user cannot read is left to the update's own answer. No single
+   * request reaches this branch: the path's resolution (convertRepoPath) has
+   * just read the same node in the same user session, so it is reached only
+   * when the node's read changes between the two reads; this test guards it.
+   * Mutant: the unreadable node refused instead.
+   */
+  @Test
+  public void testProppatchOfTheTargetNamesOnANodeTheUserCannotReadIsLeftToTheUpdate() throws Exception {
+    when(nodeFinder.getItem(anyString(), anyString(), eq(false))).thenThrow(new AccessDeniedException("unreadable"));
+    Response answer = Response.status(HTTPStatus.FORBIDDEN).build();
+    doReturn(answer).when(webDavService).proppatchProperties(any(), any(), any(), any(), any(), any());
+    QName uuid = new QName("http://www.exoplatform.com/jcr/exo/1.0", "uuid", "exo");
+
+    assertSame(answer, webDavService.proppatch("repository", REPO_PATH, null, null, null, update("set", uuid)));
+    verify(document, never()).isNodeType(anyString());
+  }
+
+  private static HierarchicalProperty update(String kind, QName name) {
+    HierarchicalProperty prop = new HierarchicalProperty(new QName("DAV:", "prop"));
+    prop.addChild(new HierarchicalProperty(name));
+    HierarchicalProperty update = new HierarchicalProperty(new QName("DAV:", kind));
+    update.addChild(prop);
+    HierarchicalProperty body = new HierarchicalProperty(new QName("DAV:", "propertyupdate"));
+    body.addChild(update);
+    return body;
   }
 
   @Test

@@ -77,6 +77,8 @@ public class DocumentSpaceGuard {
   /** The root of the documents the DLP quarantines, which carry their restore path */
   private static final String  QUARANTINE_ROOT  = "/Quarantine";
 
+  private static final String  PERSONAL_DRIVE_FOLDER = "Private";
+
   private final SpaceService   spaceService;
 
   private final SpaceSecurityService spaceSecurityService;
@@ -226,6 +228,35 @@ public class DocumentSpaceGuard {
                                                    getDocumentIdentifier(source),
                                                    action);
     }
+  }
+
+  /**
+   * Decides a move as {@link #getLeftKeptInsideSpace} decides it, but for a
+   * shortcut that stays in the personal documents of the user who moves it: a
+   * shortcut to a space's document lying in that user's personal drive may
+   * move to that drive's root or to any folder under it, since it gives
+   * nobody new access there; copying it, or moving it anywhere else, is
+   * decided as its target. A document of a space lies in its space's drive,
+   * so only a shortcut can lie in a personal drive and be decided as a space's
+   * document. The paths compared are those the repository reports: the
+   * shortcut's own, and the destination's, a folder shortcut followed to its
+   * target through a system session; the personal drive is the Private folder
+   * of the user's home, read through a system session. When any of them cannot
+   * be read, the move is decided as its target.
+   *
+   * @param source the document moved; a symlink is decided as its target
+   * @param destination the folder it goes to, a folder shortcut deciding as
+   *          its target; null when it cannot be read
+   * @param username the user who moves it
+   * @return the space the move would take the document out of, whose "Keep
+   *         documents inside the space" refuses it; null when the document may
+   *         go there
+   * @throws RepositoryException when the source's space cannot be read: the
+   *           caller writes nothing
+   */
+  public Space getLeftKeptInsideSpaceOnMove(Node source, Node destination, String username) throws RepositoryException {
+    Space space = getLeftKeptInsideSpace(source, destination);
+    return space == null || staysInPersonalDrive(source, destination, username) ? null : space;
   }
 
   /**
@@ -451,6 +482,44 @@ public class DocumentSpaceGuard {
       }
     }
     node.save();
+  }
+
+  /**
+   * @return whether a node lies under the personal drive of a user and a
+   *         folder, a folder shortcut followed to its target, is that drive or
+   *         lies under it
+   */
+  private boolean staysInPersonalDrive(Node source, Node destination, String username) {
+    if (destination == null || StringUtils.isBlank(username)) {
+      return false;
+    }
+    try {
+      String driveRoot = getPersonalDriveRoot(username);
+      Node folder = linkManager.isLink(destination) ? linkManager.getTarget(destination, true) : destination;
+      String folderPath = folder.getPath();
+      return source.getPath().startsWith(driveRoot + "/")
+          && (folderPath.equals(driveRoot) || folderPath.startsWith(driveRoot + "/"));
+    } catch (Exception e) {
+      LOG.warn("Whether a move keeps a shortcut in the personal drive of {} could not be read: decided as its target",
+               username,
+               e);
+      return false;
+    }
+  }
+
+  /**
+   * @param username a user
+   * @return the path of the user's personal drive: the Private folder of the
+   *         user's home, read through a system session
+   * @throws Exception when the user's home cannot be read
+   */
+  protected String getPersonalDriveRoot(String username) throws Exception {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      return nodeHierarchyCreator.getUserNode(systemProvider, username).getPath() + "/" + PERSONAL_DRIVE_FOLDER;
+    } finally {
+      systemProvider.close();
+    }
   }
 
   private boolean isInSpace(Node node, Space space) {
