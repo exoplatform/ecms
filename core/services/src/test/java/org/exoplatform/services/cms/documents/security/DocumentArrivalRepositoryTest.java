@@ -652,6 +652,63 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     assertEquals(list("james", List.of("read")), accessList(DESTINATION + "/doc"));
   }
 
+  /**
+   * Every platform administrator holds the administrators' entry, which tells
+   * nothing of what they could read: moving from the trash into the space a
+   * folder whose children the reader rule closed, they leave those children
+   * closed, one whose list is that entry alone included, and the folder they
+   * read only through that entry keeps its list too; a child they read through
+   * an entry naming them, or one membership type of the administrators' group
+   * they hold, takes the destination's entries. Mutants: the administrators'
+   * entry counted; every entry of the group left out, whatever its membership
+   * type; every administrator read as reading nothing; the list read as it
+   * stands when leaving that entry out empties it.
+   */
+  public void testAnAdministratorsMoveOutOfTheTrashLeavesANodeTheReaderRuleClosedClosed() throws Exception {
+    folder(TRASH, list(DocumentArrival.ADMINISTRATORS, ALL));
+    String folderId = created("john",
+                              SOURCE + "/folder",
+                              list("john", ALL, "marry", List.of("read"), DocumentArrival.ADMINISTRATORS, ALL));
+    created("john", SOURCE + "/folder/closed", list("james", List.of("read"), DocumentArrival.ADMINISTRATORS, ALL));
+    created("john", SOURCE + "/folder/alone", list(DocumentArrival.ADMINISTRATORS, ALL));
+    folder(SOURCE + "/folder/members", list("james", List.of("read"), "member:/platform/administrators", List.of("read")));
+    folder(SOURCE + "/folder/read", list("james", List.of("read"), "root", List.of("read")));
+    session.getWorkspace().move(SOURCE + "/folder", TRASH + "/folder");
+    session.getWorkspace().move(TRASH + "/folder", DESTINATION + "/folder");
+
+    ArrivalOutcome outcome = newArrival().arrive(COLLABORATION_WS, folderId, space, administratorAt(TRASH + "/folder"));
+
+    assertTrue(outcome.isComplete());
+    assertEquals(list("marry", List.of("read"), DocumentArrival.ADMINISTRATORS, ALL), accessList(DESTINATION + "/folder"));
+    assertEquals(list("james", List.of("read"), DocumentArrival.ADMINISTRATORS, ALL), accessList(DESTINATION + "/folder/closed"));
+    assertEquals(list(DocumentArrival.ADMINISTRATORS, ALL), accessList(DESTINATION + "/folder/alone"));
+    assertEquals(merged(list("james", List.of("read"), "member:/platform/administrators", List.of("read")), accessList(DESTINATION)),
+                 accessList(DESTINATION + "/folder/members"));
+    assertEquals(merged(list("james", List.of("read"), "root", List.of("read")), accessList(DESTINATION)),
+                 accessList(DESTINATION + "/folder/read"));
+  }
+
+  /**
+   * The restore's own entry point, an arrival step naming its administrator
+   * restorer: a node whose list is the administrators' entry alone, the list
+   * the reader rule leaves on a node it closed when nothing else is left,
+   * stays closed. Mutant: the list read as it stands when leaving that entry
+   * out empties it.
+   */
+  public void testAnAdministratorsRestoreStepLeavesANodeWithTheAdministratorsEntryAloneClosed() throws Exception {
+    folder(TRASH, list(DocumentArrival.ADMINISTRATORS, ALL));
+    String id = created("john", SOURCE + "/doc", list(DocumentArrival.ADMINISTRATORS, ALL));
+    session.getWorkspace().move(SOURCE + "/doc", TRASH + "/doc");
+    session.getWorkspace().move(TRASH + "/doc", DESTINATION + "/doc");
+
+    NodeArrivalOutcome outcome = newArrival().handleNode(request(id,
+                                                                 NodeArrivalStep.arrival(null, administratorAt(TRASH + "/doc")),
+                                                                 DocumentArrival.SOURCE_RESTORE));
+
+    assertEquals(NodeArrivalStatus.UNCHANGED, outcome.status());
+    assertEquals(list(DocumentArrival.ADMINISTRATORS, ALL), accessList(DESTINATION + "/doc"));
+  }
+
   public void testANodeGoneBeforeItsArrivalIsNoFailure() throws Exception {
     String id = created("john", SOURCE + "/doc", list("john", ALL));
     ((Node) session.getItem(SOURCE + "/doc")).remove();
@@ -1193,6 +1250,16 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
    */
   private ArrivalOrigin by(String user, String path) {
     return ArrivalOrigin.of(identity(user), COLLABORATION_WS, path);
+  }
+
+  /**
+   * @return the origin of an arrival a platform administrator made, from a
+   *         path, holding two membership types of the administrators' group
+   */
+  private ArrivalOrigin administratorAt(String path) {
+    return ArrivalOrigin.of(identity("root", "manager:/platform/administrators", "member:/platform/administrators"),
+                            COLLABORATION_WS,
+                            path);
   }
 
   /**

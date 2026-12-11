@@ -36,6 +36,7 @@ import javax.jcr.query.Query;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
+import org.exoplatform.services.jcr.access.AccessControlList;
 import org.exoplatform.services.jcr.access.AccessManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -62,8 +63,9 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * that same user by an entry of its own list, the parent's owner being someone
  * else; then each of those nodes takes the entries of the folder the arrival
  * lands in, merged identity by identity, when the user who copied or moved it
- * could read it where it came from, or when its read was checked when it was
- * linked to the entity it is copied from ({@link ArrivalOrigin#linked}): a
+ * could read it where it came from, the platform administrators' entry
+ * counting as no read, or when its read was checked when it was linked to the
+ * entity it is copied from ({@link ArrivalOrigin#linked}): a
  * node that user could not read keeps its own list, without its owner's
  * entries, and takes nothing, its list becoming the administrators' entry
  * alone, every right, when nothing else is left. The removal reads only a
@@ -160,8 +162,8 @@ public class DocumentArrival {
    * ({@link ArrivalOrigin#linked}), else only when the origin's user could
    * read it at its own source path, the origin's path followed by the node's
    * path below the arriving node: its list as it
-   * stands, which a copy and a move keep, read through that workspace's access
-   * manager, the user's ownership counting only for an exo:owneable node,
+   * stands, which a copy and a move keep, without the {@link #ADMINISTRATORS}
+   * entry, read through that workspace's access manager ({@link #readsAtSource}), the user's ownership counting only for an exo:owneable node,
    * whose owner a copy keeps; a node they could not read loses its owner's
    * entries and takes nothing, its list becoming the administrators' entry
    * alone, every right, when nothing else is left, and is logged. Each removal commits on its own and is
@@ -638,7 +640,8 @@ public class DocumentArrival {
     if (origin != null && (origin.readChecked() || readsAtSource(session, node, origin))) {
       return true;
     }
-    LOG.info("Node {} arrives in space {} without its folder's entries: {} could not read it at {}",
+    LOG.info("Node {} arrives in space {} without its folder's entries: {} could not read it at {},"
+        + " the platform administrators' entry not counted",
              node.getIdentifier(),
              space.getSpaceId(),
              origin == null || origin.actorId() == null ? "no identified user" : origin.actorId(),
@@ -649,17 +652,23 @@ public class DocumentArrival {
   /**
    * Tells whether the user an origin names could read a node at the path it
    * came from: its list as it stands, which a copy and a move keep, through
-   * the access manager of the workspace it came from. The user's ownership
-   * counts only for an exo:owneable node, whose owner a copy keeps, and only
-   * at that path; a copy of a node that is not owneable takes its
-   * destination folder's owner. A user no one knows, or whose identity cannot
-   * be built, reads nothing.
+   * the access manager of the workspace it came from. The
+   * {@link #ADMINISTRATORS} entry is left out: every platform administrator
+   * holds it, whatever their membership type, and it stands on the list this
+   * class writes when it would leave one empty and on the lists documents
+   * writes outside a personal drive, so it tells nothing of what the user could read; an entry naming
+   * one membership type of that group is a share to its holders and counts.
+   * The user's ownership counts only for an exo:owneable
+   * node, whose owner a copy keeps, and only at that path; a copy of a node
+   * that is not owneable takes its destination folder's owner. A user no one
+   * knows, or whose identity cannot be built, reads nothing.
    *
    * @param session a session of the node's workspace
    * @param node the node, at its destination
    * @param origin who brought the node and the path it came from, the node's
    *          own
-   * @return true when that user could read the node there
+   * @return true when that user could read the node there through an entry
+   *         other than {@link #ADMINISTRATORS}
    * @throws RepositoryException when the node's list or the access manager
    *           cannot be read
    */
@@ -673,7 +682,24 @@ public class DocumentArrival {
       path = session.getLocationFactory().parseAbsPath(origin.path()).getInternalPath();
     }
     String workspace = origin.workspace() == null ? session.getWorkspace().getName() : origin.workspace();
-    return getAccessManager(workspace).hasPermission(node.getACL(), new String[] { PermissionType.READ }, actor, path);
+    return getAccessManager(workspace).hasPermission(withoutAdministrators(node.getACL()),
+                                                     new String[] { PermissionType.READ },
+                                                     actor,
+                                                     path);
+  }
+
+  /**
+   * @return a copy of a list, its owner kept, without its
+   *         {@link #ADMINISTRATORS} entry
+   */
+  private static AccessControlList withoutAdministrators(AccessControlList acl) {
+    List<AccessControlEntry> entries = new ArrayList<>();
+    for (AccessControlEntry entry : acl.getPermissionEntries()) {
+      if (!ADMINISTRATORS.equals(entry.getIdentity())) {
+        entries.add(entry);
+      }
+    }
+    return new AccessControlList(acl.getOwner(), entries);
   }
 
   /**
