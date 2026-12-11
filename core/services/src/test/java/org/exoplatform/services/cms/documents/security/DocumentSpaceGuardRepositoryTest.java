@@ -84,6 +84,18 @@ public class DocumentSpaceGuardRepositoryTest extends BaseWCMTestCase {
   }
 
   /**
+   * The personal drive a shortcut may move within (D-13's reach) is the
+   * Private folder of its user's home, where the repository's hierarchy
+   * places it
+   */
+  public void testThePersonalDriveIsThePrivateFolderOfTheUsersHome() throws Exception {
+    String root = guard.getPersonalDriveRoot("john");
+
+    assertEquals("/Users/j___/jo___/joh___/john/Private", root);
+    assertTrue(session.itemExists(root));
+  }
+
+  /**
    * The version restored predates the document's own access list: the restore
    * takes it away, and the guard puts it back.
    */
