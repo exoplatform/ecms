@@ -59,4 +59,19 @@ public abstract class AttachmentACLPlugin extends BaseComponentPlugin {
    */
   public abstract boolean canDetach(long identityId, String entityType, String entityId);
 
+  /**
+   * Tells whether a document is linked to an entity of this type only when its
+   * user reads it without the *:/platform/administrators entry
+   * ({@link org.exoplatform.services.cms.documents.security.DocumentArrival#readsWithoutAdministrators}):
+   * every platform administrator holds that entry, which gives access for
+   * administering, not for the entity's use. False by default: the user's own
+   * read decides.
+   *
+   * @return true when the platform administrators' entry is not counted as the
+   *         user's read when a document is linked to an entity of this type
+   */
+  public boolean readsWithoutAdministrators() {
+    return false;
+  }
+
 }
