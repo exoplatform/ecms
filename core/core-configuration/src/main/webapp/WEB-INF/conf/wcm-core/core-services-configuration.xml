@@ -285,6 +285,12 @@
             <set-method>addListener</set-method>
             <type>org.exoplatform.services.attachments.listener.AttachmentViewListener</type>
         </component-plugin>
+        <component-plugin>
+            <!-- Broadcast by the Documents Recycle Bin once a document is restored -->
+            <name>documents.recycleBin.restored</name>
+            <set-method>addListener</set-method>
+            <type>org.exoplatform.services.cms.documents.listener.RestoredDocumentAccessListener</type>
+        </component-plugin>
     </external-component-plugins>
 
     <external-component-plugins>

@@ -30,6 +30,7 @@ import org.exoplatform.services.attachments.listener.NoteAttachmentUpdateListene
 import org.exoplatform.services.attachments.listener.TestUpdateContentPermissionsListenerAccessList;
 import org.exoplatform.services.attachments.listener.UpdateContentPermissionsListenerTest;
 import org.exoplatform.services.attachments.service.ActivityFilesDownloadTest;
+import org.exoplatform.services.cms.documents.listener.RestoredDocumentAccessListenerTest;
 import org.exoplatform.services.attachments.service.AttachmentServiceTest;
 import org.exoplatform.services.attachments.service.AttachmentServiceImplTest;
 import org.exoplatform.services.attachments.storage.AttachmentStorageImplTest;
@@ -67,6 +68,7 @@ import org.exoplatform.services.ecm.dms.drive.TestDriveService;
 import org.exoplatform.services.ecm.dms.link.TestLinkManager;
 import org.exoplatform.services.ecm.dms.relation.TestRelationsService;
 import org.exoplatform.services.ecm.dms.scripts.TestScriptService;
+import org.exoplatform.services.ecm.dms.scripts.TrashFolderScriptTest;
 import org.exoplatform.services.ecm.dms.test.LinkUtilsTest;
 import org.exoplatform.services.ecm.dms.test.TestSymLink;
 import org.exoplatform.services.wcm.utils.TestCanUserRead;
@@ -102,6 +104,7 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   TestNodeFinder.class,
   TestDriveService.class,
   TestScriptService.class,
+  TrashFolderScriptTest.class,
   TestCmsService.class,
   TestLinkManager.class,
   LinkUtilsTest.class,
@@ -122,6 +125,7 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   NoteAttachmentUpdateListenerTest.class,
   UpdateContentPermissionsListenerTest.class,
   TestUpdateContentPermissionsListenerAccessList.class,
+  RestoredDocumentAccessListenerTest.class,
   DocumentServiceImplTest.class,
   IdentitySessionProviderTest.class,
   WCMCoreUtilsTest.class,

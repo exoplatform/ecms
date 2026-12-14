@@ -22,6 +22,7 @@ import java.util.Calendar;
 import java.util.HashMap;
 import java.util.Map;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
@@ -35,6 +36,7 @@ import org.picocontainer.Startable;
 import org.exoplatform.commons.utils.ISO8601;
 import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.services.cms.BasePath;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -46,6 +48,7 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
@@ -129,6 +132,11 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
     Node rootSpace = null;
     Node shared = null;
     try {
+      if (isInTrash(currentNode)) {
+        // A document in the trash is shared to no space: it is given no access, no link and no activity
+        LOG.debug("Document {} is in the trash: it is not shared to the space {}", currentNode.getPath(), space);
+        return "";
+      }
       SessionProvider sessionProvider = sessionProviderService.getSystemSessionProvider(null);
       ManageableRepository repository = repoService.getCurrentRepository();
       Session session = sessionProvider.getSession(repository.getConfiguration().getDefaultWorkspaceName(), repository);
@@ -391,6 +399,13 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
                                                                   "",
                                                                   PermissionType.READ,
                                                                   false);
+          if (StringUtils.isEmpty(targetSpaceFileNodeUUID)) {
+            // Nothing was shared, such as a document in the trash: the activity
+            // names the other files only, and a document in the trash that the
+            // poster reads keeps the space for its restore, which shares it.
+            keepSpaceShareForRestore(originalActivityFileNode, targetSpace.getGroupId(), posterUsername);
+            continue;
+          }
           Node targetSpaceFileNode = originalActivityFileNode.getSession().getNodeByUUID(targetSpaceFileNodeUUID);
           concatenateParam(templateParams, SHARED_TEMPLATE_PARAMS_PREFIX + FileUIActivity.ID, targetSpaceFileNodeUUID);
           String repository = ((ManageableRepository) targetSpaceFileNode.getSession().getRepository()).getConfiguration()
@@ -535,6 +550,79 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
       node.setPermission("*:" + memberShip, permissions);
       node.save();
     }
+  }
+
+  /**
+   * Keeps the space a shared activity is shared to on a document of the trash,
+   * so that the document's restore shares it with that space. A shortcut
+   * stands for its target, read from the system session. The space is kept
+   * only when the poster reads the document, or the shortcut's target, in a
+   * session of their own; otherwise nothing is kept. A document that cannot
+   * keep it is logged, and the activity's other files are still shared.
+   *
+   * @param node a file of the shared activity, or a shortcut to it, read from
+   *          the system session
+   * @param spaceGroupId the group id of the space the activity is shared to
+   * @param posterUsername the user sharing the activity
+   */
+  private void keepSpaceShareForRestore(Node node, String spaceGroupId, String posterUsername) {
+    Node document = null;
+    try {
+      document = node.isNodeType(NodetypeConstant.EXO_SYMLINK) ? linkManager.getTarget(node, true) : node;
+      TrashService trashService = WCMCoreUtils.getService(TrashService.class);
+      if (trashService.isInTrash(document) && isReadByPoster(document, posterUsername)) {
+        trashService.keepSpaceShare(document, spaceGroupId);
+        document.save();
+      }
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.warn("The space {} could not be kept for the restore of a file of a shared activity", spaceGroupId, e);
+      if (document != null) {
+        try {
+          document.getSession().refresh(false);
+        } catch (RepositoryException refreshFailure) {
+          LOG.warn("The session of a file of a shared activity could not be refreshed", refreshFailure);
+        }
+      }
+    }
+  }
+
+  /**
+   * Whether the poster of a shared activity reads the document in a session of
+   * their own: the session of the current conversation, the poster's while the
+   * activity is shared on their request. A share run in any other conversation,
+   * or in none, reads nothing.
+   *
+   * @param document the document, read from the system session
+   * @param posterUsername the user sharing the activity
+   */
+  private boolean isReadByPoster(Node document, String posterUsername) throws RepositoryException {
+    ConversationState conversation = ConversationState.getCurrent();
+    if (conversation == null || conversation.getIdentity() == null
+        || !StringUtils.equals(posterUsername, conversation.getIdentity().getUserId())) {
+      LOG.debug("The document {} is not read as the poster of the shared activity: no space is kept on it",
+                document.getPath());
+      return false;
+    }
+    Session posterSession = repoService.getCurrentRepository().login(document.getSession().getWorkspace().getName());
+    try {
+      ((ExtendedSession) posterSession).getNodeByIdentifier(((ExtendedNode) document).getIdentifier());
+      return true;
+    } catch (AccessDeniedException e) {
+      LOG.debug("The poster of the shared activity cannot read the document {}: no space is kept on it", document.getPath());
+      return false;
+    } finally {
+      posterSession.logout();
+    }
+  }
+
+  /**
+   * @param node the node to share, or a shortcut to it
+   * @return whether the document to share, the shortcut's target for a
+   *         shortcut, is in the trash
+   */
+  protected boolean isInTrash(Node node) throws RepositoryException {
+    Node document = node.isNodeType(NodetypeConstant.EXO_SYMLINK) ? linkManager.getTarget(node) : node;
+    return WCMCoreUtils.getService(TrashService.class).isInTrash(document);
   }
 
   /**

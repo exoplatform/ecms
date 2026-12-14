@@ -25,6 +25,7 @@ import org.exoplatform.container.PortalContainer;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
 import org.exoplatform.services.attachments.utils.Utils;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
@@ -65,6 +66,8 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
 
   private final AttachmentStorage attachmentStorage;
 
+  private final TrashService           trashService;
+
 
   public static final String           QUARANTINE           = "/Quarantine/";
 
@@ -84,9 +87,12 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
 
   private static final Log             LOG                  = ExoLogger.getLogger(UpdateContentPermissionsListener.class);
 
-  public UpdateContentPermissionsListener(RepositoryService repositoryService, AttachmentStorage attachmentStorage) {
+  public UpdateContentPermissionsListener(RepositoryService repositoryService,
+                                          AttachmentStorage attachmentStorage,
+                                          TrashService trashService) {
     this.repositoryService = repositoryService;
     this.attachmentStorage = attachmentStorage;
+    this.trashService = trashService;
   }
 
   @Override
@@ -177,7 +183,9 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
                                                              repositoryService.getCurrentRepository());
         for (String attachmentId : identifiers) {
           Node attachmentNode = getNodeReadByUser(session, userSession, attachmentId);
-          if (attachmentNode != null && !attachmentNode.getPath().startsWith(QUARANTINE)) {
+          if (attachmentNode != null && trashService.isInTrash(attachmentNode)) {
+            keepAccessForRestore(userSession, attachmentNode, audience, spaces);
+          } else if (attachmentNode != null && !attachmentNode.getPath().startsWith(QUARANTINE)) {
             if (spaces != null) {
               for (Space space : spaces) {
                 grantRead(attachmentNode, "*:" + space.getGroupId());
@@ -309,5 +317,38 @@ public class UpdateContentPermissionsListener extends Listener<Map<String, Objec
     if (node.canAddMixin(NodetypeConstant.EXO_PRIVILEGEABLE)) {
       node.addMixin(NodetypeConstant.EXO_PRIVILEGEABLE);
     }
+  }
+
+  /**
+   * A document in the trash is given no access while it is there: it keeps the
+   * permissions it was deleted with, which its restore relies on. Adding the
+   * {@code exo:privilegeable} mixin would copy
+   * the trash folder's permissions onto it. The access the content gives is
+   * kept for its restore instead ({@link TrashService#keepReadAccess}). The
+   * all-users access the content no longer gives is withdrawn, from what is
+   * kept and from a document that has permissions of its own. As for a document
+   * out of the trash, the all-users access is kept or withdrawn only where the
+   * user can change its permissions.
+   */
+  private void keepAccessForRestore(Session userSession,
+                                    Node attachmentNode,
+                                    String audience,
+                                    List<Space> spaces) throws RepositoryException {
+    if (spaces != null) {
+      for (Space space : spaces) {
+        trashService.keepReadAccess(attachmentNode, "*:" + space.getGroupId());
+      }
+    }
+    if (ALL_AUDIENCE.equals(audience)) {
+      if (canChangePermissions(userSession, attachmentNode)) {
+        trashService.keepReadAccess(attachmentNode, ANY);
+      }
+    } else if (StringUtils.isNotEmpty(audience) && canChangePermissions(userSession, attachmentNode)) {
+      trashService.dropReadAccess(attachmentNode, ANY);
+      if (attachmentNode.isNodeType(NodetypeConstant.EXO_PRIVILEGEABLE)) {
+        ((ExtendedNode) attachmentNode).removePermission(ANY, PermissionType.READ);
+      }
+    }
+    attachmentNode.save();
   }
 }

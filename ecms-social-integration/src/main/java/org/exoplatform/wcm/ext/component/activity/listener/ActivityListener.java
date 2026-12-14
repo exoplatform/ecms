@@ -2,6 +2,8 @@ package org.exoplatform.wcm.ext.component.activity.listener;
 
 import org.apache.commons.lang3.StringUtils;
 import org.exoplatform.ecm.utils.permission.PermissionUtil;
+import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ManageableRepository;
@@ -21,8 +23,10 @@ import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.wcm.ext.component.document.service.IShareDocumentService;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -55,18 +59,26 @@ public class ActivityListener extends ActivityListenerPlugin {
 
   private final IdentityManager        identityManager;
 
+  private final TrashService           trashService;
+
+  private final LinkManager            linkManager;
+
   public ActivityListener(SpaceService spaceService,
                           SessionProviderService sessionProviderService,
                           RepositoryService repositoryService,
                           IShareDocumentService shareDocumentService,
                           OrganizationService organizationService,
-                          IdentityManager identityManager) {
+                          IdentityManager identityManager,
+                          TrashService trashService,
+                          LinkManager linkManager) {
     this.spaceService = spaceService;
     this.sessionProviderService = sessionProviderService;
     this.repositoryService = repositoryService;
     this.shareDocumentService = shareDocumentService;
     this.organizationService = organizationService;
     this.identityManager = identityManager;
+    this.trashService = trashService;
+    this.linkManager = linkManager;
   }
 
   @Override
@@ -127,17 +139,37 @@ public class ActivityListener extends ActivityListenerPlugin {
                 organizationalIdentity = new MembershipEntry(membership.getGroupId(), membership.getMembershipType()).toString();
 
                 if (!PermissionUtil.hasPermissions(node, organizationalIdentity, permissions)) {
-                  // publish to shared folder
-                  shareDocumentService.publishDocumentToSpace(targetSpace.getGroupId(),
-                                                              node,
-                                                              COMMENT,
-                                                              PermissionType.READ,
-                                                              POST_ACTIVITY);
+                  // A shortcut shares its document, as the share service does
+                  Node document = node.isNodeType(NodetypeConstant.EXO_SYMLINK) ? getDocument(node) : node;
+                  if (document == null) {
+                    // Nor does the share service share what the user saving the activity cannot read
+                    break;
+                  }
+                  if (trashService.isInTrash(document)) {
+                    // A document in the trash is shared to no space: the
+                    // space is kept for its restore, which shares it.
+                    trashService.keepSpaceShare(document, targetSpace.getGroupId());
+                    document.save();
+                  } else {
+                    // publish to shared folder
+                    shareDocumentService.publishDocumentToSpace(targetSpace.getGroupId(),
+                                                                node,
+                                                                COMMENT,
+                                                                PermissionType.READ,
+                                                                POST_ACTIVITY);
+                  }
                   break;
                 }
               }
-            } catch (RepositoryException e) {
+            } catch (RepositoryException | RuntimeException e) {
+              // A file that fails here leaves the others shared, without what
+              // it left unsaved in the session they are saved with
               LOG.error("Error while sharing document to space. Node uuid: " + nodeUuid, e);
+              try {
+                session.refresh(false);
+              } catch (RepositoryException refreshFailure) {
+                LOG.warn("The session sharing the files of an activity could not be refreshed", refreshFailure);
+              }
             }
           }
         }
@@ -151,6 +183,33 @@ public class ActivityListener extends ActivityListenerPlugin {
   private String getPosterUsername(ExoSocialActivity activity) {
     Identity poster = StringUtils.isBlank(activity.getPosterId()) ? null : identityManager.getIdentity(activity.getPosterId());
     return poster == null ? null : poster.getRemoteId();
+  }
+
+  /**
+   * The document of a shortcut, taken from the system session the shortcut
+   * is read with, where the space is kept on it; null when the user whose
+   * request saves the activity cannot read it. That user reads it in a
+   * session of their own, opened for the current conversation: the thread of
+   * a listener may hold no session provider of theirs. Outside the Recycle
+   * Bin, the share service reads a shortcut's document through the session
+   * provider of the request's thread, which a request of that user holds for
+   * them: a document in the Recycle Bin keeps the space of a shortcut for its
+   * restore only where that user's request would share it. The poster's own
+   * read is checked before, by the share service.
+   */
+  private Node getDocument(Node shortcut) throws RepositoryException {
+    String workspace = shortcut.getProperty(NodetypeConstant.EXO_WORKSPACE).getString();
+    String uuid = shortcut.getProperty(NodetypeConstant.EXO_UUID).getString();
+    Session callerSession = repositoryService.getCurrentRepository().login(workspace);
+    try {
+      callerSession.getNodeByUUID(uuid);
+    } catch (AccessDeniedException e) {
+      LOG.debug("The user saving the activity cannot read the document of the shortcut {}", shortcut.getPath());
+      return null;
+    } finally {
+      callerSession.logout();
+    }
+    return linkManager.getTarget(shortcut, true);
   }
 
   @Override
