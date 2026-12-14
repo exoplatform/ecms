@@ -33,6 +33,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.security.AccessControlException;
@@ -42,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import javax.jcr.AccessDeniedException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
@@ -288,6 +290,43 @@ public class UpdateContentPermissionsListenerTest {
     verify(trashService, never()).dropReadAccess(any(), anyString());
     verify(trashService, never()).keepReadAccess(trashedNode, "any");
     verify(trashService).keepReadAccess(trashedNode, "*:/spaces/test");
+  }
+  @Test
+  public void testATrashedDocumentKeepsNoAllUsersAccessForItsRestoreWhenTheUserCannotChangeItsPermissions() throws Exception {
+    ExtendedNode trashedNode = trashedNode("123", true);
+    ExtendedNode userNode = (ExtendedNode) userSession.getNodeByIdentifier(trashedNode.getIdentifier());
+    doThrow(new AccessControlException("denied")).when(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+
+    listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData("all")));
+
+    verify(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+    verify(trashService, never()).keepReadAccess(trashedNode, "any");
+    verify(trashService).keepReadAccess(trashedNode, "*:/spaces/test");
+  }
+
+  @Test
+  public void testATrashedDocumentKeepsItsAllUsersAccessWhenTheUserCannotChangeItsPermissions() throws Exception {
+    ExtendedNode trashedNode = trashedNode("123", true);
+    ExtendedNode userNode = (ExtendedNode) userSession.getNodeByIdentifier(trashedNode.getIdentifier());
+    doThrow(new AccessControlException("denied")).when(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+
+    listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData("space")));
+
+    verify(userNode).checkPermission(PermissionType.CHANGE_PERMISSION);
+    verify(trashService, never()).dropReadAccess(any(), anyString());
+    verify(trashedNode, never()).removePermission(anyString(), anyString());
+    verify(trashService).keepReadAccess(trashedNode, "*:/spaces/test");
+  }
+
+  @Test
+  public void testATrashedDocumentTheUserCannotReadIsLeftAsItIs() throws Exception {
+    ExtendedNode trashedNode = trashedNode("123", true);
+    when(userSession.getNodeByIdentifier(trashedNode.getIdentifier())).thenThrow(new AccessDeniedException("denied"));
+
+    listener.onEvent(new Event<>("content.update.permissions", null, spaceAndAudienceData("all")));
+
+    verifyNoInteractions(trashService);
+    verify(trashedNode, never()).save();
   }
 
   @Test
