@@ -142,7 +142,7 @@ public class ActivityListener extends ActivityListenerPlugin {
                   // A shortcut shares its document, as the share service does
                   Node document = node.isNodeType(NodetypeConstant.EXO_SYMLINK) ? getDocument(node) : node;
                   if (document == null) {
-                    // Nor does the share service share what the poster cannot read
+                    // Nor does the share service share what the user saving the activity cannot read
                     break;
                   }
                   if (trashService.isInTrash(document)) {
@@ -187,21 +187,27 @@ public class ActivityListener extends ActivityListenerPlugin {
 
   /**
    * The document of a shortcut, taken from the system session the shortcut
-   * is read with, where the space is kept on it; null when the poster cannot
-   * read it. The poster reads it in a session of their own: the thread of a
-   * listener may hold no session provider of theirs.
+   * is read with, where the space is kept on it; null when the user whose
+   * request saves the activity cannot read it. That user reads it in a
+   * session of their own, opened for the current conversation: the thread of
+   * a listener may hold no session provider of theirs. Outside the Recycle
+   * Bin, the share service reads a shortcut's document through the session
+   * provider of the request's thread, which a request of that user holds for
+   * them: a document in the Recycle Bin keeps the space of a shortcut for its
+   * restore only where that user's request would share it. The poster's own
+   * read is checked before, by the share service.
    */
   private Node getDocument(Node shortcut) throws RepositoryException {
     String workspace = shortcut.getProperty(NodetypeConstant.EXO_WORKSPACE).getString();
     String uuid = shortcut.getProperty(NodetypeConstant.EXO_UUID).getString();
-    Session posterSession = repositoryService.getCurrentRepository().login(workspace);
+    Session callerSession = repositoryService.getCurrentRepository().login(workspace);
     try {
-      posterSession.getNodeByUUID(uuid);
+      callerSession.getNodeByUUID(uuid);
     } catch (AccessDeniedException e) {
-      LOG.debug("The poster cannot read the document of the shortcut {}", shortcut.getPath());
+      LOG.debug("The user saving the activity cannot read the document of the shortcut {}", shortcut.getPath());
       return null;
     } finally {
-      posterSession.logout();
+      callerSession.logout();
     }
     return linkManager.getTarget(shortcut, true);
   }

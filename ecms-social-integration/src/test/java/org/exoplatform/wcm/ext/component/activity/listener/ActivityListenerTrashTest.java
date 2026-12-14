@@ -74,9 +74,15 @@ public class ActivityListenerTrashTest {
 
   private ExtendedNode          shortcut;
 
-  private ExtendedNode          posterDocument;
+  private ExtendedNode          callerDocument;
 
-  private Session               posterSession;
+  private Session               callerSession;
+
+  private MembershipHandler     membershipHandler;
+
+  private MembershipImpl        membership;
+
+  private ManageableRepository  repository;
 
   private Session               session;
 
@@ -94,7 +100,7 @@ public class ActivityListenerTrashTest {
     when(spaceService.getSpaceByPrettyName("team")).thenReturn(space);
     RepositoryEntry repositoryEntry = new RepositoryEntry();
     repositoryEntry.setDefaultWorkspaceName("collaboration");
-    ManageableRepository repository = mock(ManageableRepository.class);
+    repository = mock(ManageableRepository.class);
     when(repository.getConfiguration()).thenReturn(repositoryEntry);
     RepositoryService repositoryService = mock(RepositoryService.class);
     when(repositoryService.getCurrentRepository()).thenReturn(repository);
@@ -111,21 +117,21 @@ public class ActivityListenerTrashTest {
     Property uuid = stringProperty("document-id");
     when(shortcut.getProperty("exo:workspace")).thenReturn(workspace);
     when(shortcut.getProperty("exo:uuid")).thenReturn(uuid);
-    // The document as the poster reads it, in a session of their own, and as the system session does
-    posterDocument = mock(ExtendedNode.class);
-    posterSession = mock(Session.class);
-    when(posterSession.getNodeByUUID("document-id")).thenReturn(posterDocument);
-    when(repository.login("collaboration")).thenReturn(posterSession);
+    // The document as the user saving the activity reads it, in a session of their own, and as the system session does
+    callerDocument = mock(ExtendedNode.class);
+    callerSession = mock(Session.class);
+    when(callerSession.getNodeByUUID("document-id")).thenReturn(callerDocument);
+    when(repository.login("collaboration")).thenReturn(callerSession);
     LinkManager linkManager = mock(LinkManager.class);
     when(linkManager.getTarget(shortcut, true)).thenReturn(document);
     SessionProvider sessionProvider = mock(SessionProvider.class);
     when(sessionProvider.getSession("collaboration", repository)).thenReturn(session);
     SessionProviderService sessionProviderService = mock(SessionProviderService.class);
     when(sessionProviderService.getSystemSessionProvider(null)).thenReturn(sessionProvider);
-    MembershipImpl membership = new MembershipImpl();
+    membership = new MembershipImpl();
     membership.setGroupId(SPACE_GROUP_ID);
     membership.setMembershipType("member");
-    MembershipHandler membershipHandler = mock(MembershipHandler.class);
+    membershipHandler = mock(MembershipHandler.class);
     when(membershipHandler.findMembershipsByUserAndGroup("john", SPACE_GROUP_ID)).thenReturn(List.of(membership));
     OrganizationService organizationService = mock(OrganizationService.class);
     when(organizationService.getMembershipHandler()).thenReturn(membershipHandler);
@@ -174,23 +180,49 @@ public class ActivityListenerTrashTest {
     verify(trashService).keepSpaceShare(document, SPACE_GROUP_ID);
     verify(document).save();
     verify(trashService, never()).keepSpaceShare(shortcut, SPACE_GROUP_ID);
-    verify(trashService, never()).keepSpaceShare(posterDocument, SPACE_GROUP_ID);
-    verify(posterSession).logout();
+    verify(trashService, never()).keepSpaceShare(callerDocument, SPACE_GROUP_ID);
+    verify(callerSession).logout();
     verify(shareDocumentService, never()).publishDocumentToSpace(any(), any(), any(), any(), any());
   }
 
   @Test
-  public void testAShortcutToADocumentThePosterCannotReadKeepsNothing() throws Exception {
+  public void testAShortcutToADocumentItsCallerCannotReadKeepsNothing() throws Exception {
     when(trashService.isInTrash(document)).thenReturn(true);
-    when(posterSession.getNodeByUUID("document-id")).thenThrow(new AccessDeniedException("john cannot read the document"));
+    when(callerSession.getNodeByUUID("document-id")).thenThrow(new AccessDeniedException("john cannot read the document"));
 
     listener.saveActivity(spaceActivityEvent("shortcut-id"));
 
     verify(trashService, never()).keepSpaceShare(any(), any());
     verify(shareDocumentService, never()).publishDocumentToSpace(any(), any(), any(), any(), any());
-    verify(posterSession).logout();
+    verify(callerSession).logout();
     // A refusal it expects, not a failure of the file
     verify(session, never()).refresh(false);
+  }
+
+  /**
+   * The document of a shortcut, in the trash, keeps the space for its restore
+   * only where the shortcut would be shared outside the trash: the share
+   * service reads that document as the user saving the activity, so that
+   * user's read counts beside the poster's.
+   */
+  @Test
+  public void testAShortcutToADocumentOfTheTrashThePosterReadsButNotItsCallerKeepsNothing() throws Exception {
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+    when(membershipHandler.findMembershipsByUserAndGroup("mary", SPACE_GROUP_ID)).thenReturn(List.of(membership));
+    when(trashService.isInTrash(document)).thenReturn(true);
+    // The session a login opens is the current conversation's: mary's cannot read the document
+    Session marySession = mock(Session.class);
+    when(marySession.getNodeByUUID("document-id")).thenThrow(new AccessDeniedException("mary cannot read the document"));
+    when(repository.login("collaboration")).thenAnswer(invocation -> "mary".equals(ConversationState.getCurrent()
+                                                                                                    .getIdentity()
+                                                                                                    .getUserId()) ? marySession
+                                                                                                                  : callerSession);
+
+    listener.saveActivity(spaceActivityEvent("shortcut-id"));
+
+    verify(shareDocumentService).canRead("john", "collaboration", "shortcut-id");
+    verify(trashService, never()).keepSpaceShare(any(), any());
+    verify(shareDocumentService, never()).publishDocumentToSpace(any(), any(), any(), any(), any());
   }
 
   @Test
