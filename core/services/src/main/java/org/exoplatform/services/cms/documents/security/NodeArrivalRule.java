@@ -21,9 +21,9 @@ package org.exoplatform.services.cms.documents.security;
  * A rule applied to one node's access list, about the entry naming the node's
  * owner. A rule that removes the owner's permissions keeps those the folder
  * the node is stored in grants the same user by an entry of its own list, the
- * folder's owner being someone else: the node's parent, or, for a node
- * directly under the trash home or the quarantine root, the folder its
- * restore path lies in, the one it was taken from.
+ * folder's owner being someone else: the node's parent, or, for the node
+ * trashed or quarantined itself, the folder its restore path lies in, the one
+ * it was taken from ({@link DocumentSpaceGuard#getStoredParentPath}).
  */
 public enum NodeArrivalRule {
 

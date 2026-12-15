@@ -238,8 +238,8 @@ public class DocumentArrival {
    * moved into another drive leaves the node unwritten, its creator's entry
    * included, and the caller may then apply a removal step alone. The folder exception
    * reads the folder the node is stored in, the folder its restore path lies
-   * in, the one it was taken from, for a node directly under the trash home or
-   * the quarantine root. An
+   * in, the one it was taken from, for the node trashed or quarantined itself
+   * ({@link DocumentSpaceGuard#getStoredParentPath}). An
    * arrival step naming an origin merges its folder's entries when the node's
    * read was checked when it was linked ({@link ArrivalOrigin#linked}), else
    * only when the origin's user could read the node at the path the step

@@ -41,6 +41,7 @@ import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
 import javax.jcr.Property;
 import javax.jcr.RepositoryException;
+import javax.jcr.Session;
 import javax.jcr.Workspace;
 
 import org.junit.After;
@@ -57,6 +58,7 @@ import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ExtendedNode;
+import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
@@ -164,7 +166,10 @@ public class DocumentSpaceGuardTest {
   @Test
   public void testSpaceOfATrashedDocumentIsItsRestorePath() throws Exception {
     ExtendedNode trashedDocument = nodeInWorkspace("/Trash/folder/a.docx");
-    doReturn("/Groups/spaces/marketing/Documents/folder").when(guard).getRestorePath("collaboration", "/Trash/folder");
+    doReturn(new RestoreLocation("/Trash/folder", "/Groups/spaces/marketing/Documents/folder")).when(guard)
+                                                                                             .getRestoreLocation("collaboration",
+                                                                                                                 "/Trash",
+                                                                                                                 "/Trash/folder/a.docx");
 
     assertEquals(space, guard.getDocumentSpace(trashedDocument));
     verify(trashedDocument, never()).getParent();
@@ -173,9 +178,100 @@ public class DocumentSpaceGuardTest {
   @Test
   public void testSpaceOfAQuarantinedDocumentIsItsRestorePath() throws Exception {
     ExtendedNode quarantinedDocument = nodeInWorkspace("/Quarantine/a.docx[2]");
-    doReturn("/Groups/spaces/marketing/Documents/a.docx").when(guard).getRestorePath("collaboration", "/Quarantine/a.docx[2]");
+    doReturn(new RestoreLocation("/Quarantine/a.docx[2]", "/Groups/spaces/marketing/Documents/a.docx")).when(guard)
+                                                                                                        .getRestoreLocation("collaboration",
+                                                                                                                            "/Quarantine",
+                                                                                                                            "/Quarantine/a.docx[2]");
 
     assertEquals(space, guard.getDocumentSpace(quarantinedDocument));
+  }
+
+  /**
+   * The Recycle Bin keeps an item deleted from a space under that space's bin
+   * folder, <trash home>/Groups/spaces/<x>/<item>: the space is read from the
+   * restore path of the item trashed, the node carrying exo:restoreLocation,
+   * followed by the document's path below it, never from the first folder
+   * under the trash home (pinned on the repository,
+   * DocumentSpaceGuardRepositoryTest). Mutant: the stored path read without
+   * the restore location getRestoreLocation answers, no space found.
+   */
+  @Test
+  public void testSpaceOfADocumentInASpacesBinIsReadFromTheItemTrashed() throws Exception {
+    String path = "/Trash/Groups/spaces/marketing/folder/a.docx";
+    ExtendedNode trashedDocument = nodeInWorkspace(path);
+    doReturn(new RestoreLocation("/Trash/Groups/spaces/marketing/folder",
+                                 "/Groups/spaces/marketing/Documents/folder")).when(guard)
+                                                                              .getRestoreLocation("collaboration", "/Trash", path);
+
+    assertEquals(space, guard.getDocumentSpace(trashedDocument));
+    assertEquals("/Groups/spaces/marketing", guard.getStoredDriveRoot(trashedDocument));
+  }
+
+  /**
+   * The folder a node of the trash is stored in: for the item trashed itself,
+   * under a bin folder or directly under the trash home, the folder its
+   * restore path lies in; for a node of a trashed folder, its parent; for an
+   * unmarked node directly under the trash home, and for an item with no
+   * restore path, none. Mutants: the item's own parent read, a bin folder;
+   * the trash home answered for an unmarked node directly under it; the
+   * restore parent read for a node of a trashed folder.
+   */
+  @Test
+  public void testTheStoredParentOfANodeInTheTrash() throws Exception {
+    String item = "/Trash/Groups/spaces/marketing/a.docx";
+    doReturn(new RestoreLocation(item, "/Groups/spaces/marketing/Documents/f/a.docx")).when(guard)
+                                                                                    .getRestoreLocation("collaboration",
+                                                                                                        "/Trash",
+                                                                                                        item);
+    assertEquals("/Groups/spaces/marketing/Documents/f", guard.getStoredParentPath(nodeInWorkspace(item)));
+
+    String child = "/Trash/Groups/spaces/marketing/folder/a.docx";
+    doReturn(new RestoreLocation("/Trash/Groups/spaces/marketing/folder",
+                                 "/Groups/spaces/marketing/Documents/folder")).when(guard)
+                                                                              .getRestoreLocation("collaboration",
+                                                                                                  "/Trash",
+                                                                                                  child);
+    assertEquals("/Trash/Groups/spaces/marketing/folder", guard.getStoredParentPath(nodeInWorkspace(child)));
+
+    doReturn(null).when(guard).getRestoreLocation("collaboration", "/Trash", "/Trash/Groups");
+    assertNull(guard.getStoredParentPath(nodeInWorkspace("/Trash/Groups")));
+
+    doReturn(new RestoreLocation("/Trash/b.docx", null)).when(guard).getRestoreLocation("collaboration", "/Trash", "/Trash/b.docx");
+    assertNull(guard.getStoredParentPath(nodeInWorkspace("/Trash/b.docx")));
+
+    assertEquals("/Groups/spaces/marketing/Documents", guard.getStoredParentPath(node(DOCUMENT_PATH)));
+  }
+
+  /**
+   * The restore location is the outermost node carrying exo:restoreLocation
+   * below the trash home, read through a system session: a folder of the bin
+   * left with a mark after a failed removal is no item, and a mark a
+   * document of a trashed folder kept from an earlier stay in the trash is
+   * not read. The ecms test repository does not register documents'
+   * exo:recycleBinFolder, so this case is pinned on mocks. Mutants: a marked
+   * folder of the bin read as the item; the nearest mark read, the
+   * document's stale one.
+   */
+  @Test
+  public void testTheRestoreLocationIsTheOutermostItemBelowTheTrashHomeAndNoFolderOfTheBin() throws Exception {
+    Session systemSession = mock(Session.class);
+    SessionProvider systemProvider = mock(SessionProvider.class);
+    ManageableRepository repository = mock(ManageableRepository.class);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    when(systemProvider.getSession("collaboration", repository)).thenReturn(systemSession);
+    String folder = "/Trash/Groups/spaces/marketing/folder";
+    binNode(systemSession, "/Trash/Groups", true, true, null);
+    binNode(systemSession, "/Trash/Groups/spaces", false, true, null);
+    binNode(systemSession, "/Trash/Groups/spaces/marketing", false, true, null);
+    binNode(systemSession, folder, true, false, "/Groups/spaces/marketing/Documents/folder");
+    binNode(systemSession, folder + "/a.docx", true, false, "/Groups/spaces/sales/Documents/a.docx");
+    try (MockedStatic<SessionProvider> providers = mockStatic(SessionProvider.class)) {
+      providers.when(SessionProvider::createSystemProvider).thenReturn(systemProvider);
+
+      assertEquals(new RestoreLocation(folder, "/Groups/spaces/marketing/Documents/folder"),
+                   guard.getRestoreLocation("collaboration", "/Trash", folder + "/a.docx"));
+    }
+    verify(systemProvider).close();
   }
 
   /**
@@ -190,7 +286,10 @@ public class DocumentSpaceGuardTest {
   public void testTheSpaceOfATrashedDocumentFailsWhenTheTrashHomeCannotBeRead() throws Exception {
     when(trashService.getTrashHomeNode()).thenReturn(null);
     ExtendedNode quarantinedDocument = nodeInWorkspace("/Quarantine/a.docx");
-    doReturn("/Groups/spaces/marketing/Documents/a.docx").when(guard).getRestorePath("collaboration", "/Quarantine/a.docx");
+    doReturn(new RestoreLocation("/Quarantine/a.docx", "/Groups/spaces/marketing/Documents/a.docx")).when(guard)
+                                                                                                     .getRestoreLocation("collaboration",
+                                                                                                                         "/Quarantine",
+                                                                                                                         "/Quarantine/a.docx");
 
     assertThrows(RepositoryException.class, () -> guard.getDocumentSpace(nodeInWorkspace("/Trash/folder/a.docx")));
     assertNull(guard.getDocumentSpace(node("/Users/m___/ma___/mar___/mary/Private/a.docx")));
@@ -201,9 +300,12 @@ public class DocumentSpaceGuardTest {
   @Test
   public void testATrashedDocumentWithNoRestorePathBelongsToNoSpace() throws Exception {
     ExtendedNode trashedDocument = nodeInWorkspace("/Trash/a.docx");
-    doReturn(null).when(guard).getRestorePath("collaboration", "/Trash/a.docx");
+    doReturn(new RestoreLocation("/Trash/a.docx", null)).when(guard).getRestoreLocation("collaboration", "/Trash", "/Trash/a.docx");
+    ExtendedNode unmarkedDocument = nodeInWorkspace("/Trash/Groups/b.docx");
+    doReturn(null).when(guard).getRestoreLocation("collaboration", "/Trash", "/Trash/Groups/b.docx");
 
     assertNull(guard.getDocumentSpace(trashedDocument));
+    assertNull(guard.getDocumentSpace(unmarkedDocument));
   }
 
   @Test
@@ -217,7 +319,7 @@ public class DocumentSpaceGuardTest {
     assertTrue(guard.newGrantOperation("john", DocumentGrantOperation.SOURCE_TASK)
                     .canGrant(personalDocument, "*:/spaces/target"));
     verify(personalDocument, never()).getParent();
-    verify(guard, never()).getRestorePath(anyString(), anyString());
+    verify(guard, never()).getRestoreLocation(anyString(), anyString(), anyString());
   }
 
   @Test
@@ -633,6 +735,24 @@ public class DocumentSpaceGuardTest {
     SpaceSecuritySettings settings = new SpaceSecuritySettings(false, keptInside, true);
     when(spaceSecurityService.getSettings(5L)).thenReturn(settings);
     when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(keptInside);
+  }
+
+  private void binNode(Session systemSession,
+                       String path,
+                       boolean restoreLocation,
+                       boolean binFolder,
+                       String restorePath) throws Exception {
+    Node node = mock(Node.class);
+    when(systemSession.itemExists(path)).thenReturn(true);
+    when(systemSession.getItem(path)).thenReturn(node);
+    when(node.isNodeType(DocumentSpaceGuard.EXO_RESTORE_LOCATION)).thenReturn(restoreLocation);
+    lenient().when(node.isNodeType("exo:recycleBinFolder")).thenReturn(binFolder);
+    if (restorePath != null) {
+      lenient().when(node.hasProperty(DocumentSpaceGuard.EXO_RESTORE_PATH)).thenReturn(true);
+      Property property = mock(Property.class);
+      lenient().when(property.getString()).thenReturn(restorePath);
+      lenient().when(node.getProperty(DocumentSpaceGuard.EXO_RESTORE_PATH)).thenReturn(property);
+    }
   }
 
   private ExtendedNode nodeInWorkspace(String path) throws Exception {

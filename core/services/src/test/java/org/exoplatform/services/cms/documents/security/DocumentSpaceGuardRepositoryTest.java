@@ -19,6 +19,7 @@ package org.exoplatform.services.cms.documents.security;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import javax.jcr.Node;
 import javax.jcr.Session;
@@ -26,10 +27,13 @@ import javax.jcr.Value;
 import javax.jcr.version.Version;
 
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.jcr.access.PermissionType;
+import org.exoplatform.services.jcr.core.CredentialsImpl;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
+import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.BaseWCMTestCase;
 
 /**
@@ -40,6 +44,12 @@ import org.exoplatform.services.wcm.BaseWCMTestCase;
  * holds as its own.
  */
 public class DocumentSpaceGuardRepositoryTest extends BaseWCMTestCase {
+
+  private static final String TRASH       = "/Trash";
+
+  private static final String QUARANTINE  = "/Quarantine";
+
+  private static final String SPACE_DRIVE = "/Groups/spaces/guardbin";
 
   private TrashService       trashService;
 
@@ -60,6 +70,7 @@ public class DocumentSpaceGuardRepositoryTest extends BaseWCMTestCase {
 
   @Override
   public void tearDown() throws Exception {
+    removeTestNodes();
     session.logout();
     super.tearDown();
   }
@@ -75,12 +86,145 @@ public class DocumentSpaceGuardRepositoryTest extends BaseWCMTestCase {
 
     String workspace = trashService.getTrashHomeNode().getSession().getWorkspace().getName();
     String trashedPath = trashService.getTrashHomeNode().getPath() + "/folder";
-    assertEquals("/GuardTestNode/folder", guard.getRestorePath(workspace, trashedPath));
-    assertNull(guard.getRestorePath(workspace, trashService.getTrashHomeNode().getPath() + "/missing"));
+    assertEquals(new RestoreLocation(trashedPath, "/GuardTestNode/folder"),
+                 guard.getRestoreLocation(workspace, TRASH, trashedPath + "/a.docx"));
+    assertNull(guard.getRestoreLocation(workspace, TRASH, TRASH + "/missing"));
 
     trashHome.remove();
     testNode.remove();
     session.save();
+  }
+
+  /**
+   * The Recycle Bin keeps the items deleted from a space's drive in that
+   * space's bin folder, <trash home>/Groups/spaces/<x>, built as documents
+   * builds it (JCRDocumentsUtil#getRecycleBinFolder, TrashStorageImpl): its
+   * levels carry no exo:restoreLocation, the first one is readable by the
+   * system only, and only the item moved in carries exo:restoreLocation and
+   * its restore path, not what a deleted folder holds. A document deleted on
+   * its own and one below a deleted folder belong to the space's drive by the
+   * restore path of the item deleted; the item's folder is the one it was
+   * taken from, the document below it keeps its parent; a bin folder belongs
+   * to no drive. Mutant: the restore path of the first level under the trash
+   * home read, which carries none: no drive.
+   */
+  public void testADocumentInASpacesBinFolderBelongsToTheDriveItWasDeletedFrom() throws Exception {
+    addNewNode("Trash");
+    createDrive();
+    String binFolder = binFolder();
+    String item = deleteIntoBinFolder(SPACE_DRIVE + "/Documents/b.docx", binFolder);
+    String deletedFolder = deleteIntoBinFolder(SPACE_DRIVE + "/Documents/folder", binFolder);
+    String document = deletedFolder + "/a.docx";
+    assertFalse(((Node) session.getItem(document)).isNodeType(DocumentSpaceGuard.EXO_RESTORE_LOCATION));
+
+    assertEquals(SPACE_DRIVE, guard.getStoredDriveRoot((Node) session.getItem(item)));
+    assertEquals(SPACE_DRIVE, guard.getStoredDriveRoot((Node) session.getItem(document)));
+    assertEquals(SPACE_DRIVE + "/Documents", guard.getStoredParentPath((Node) session.getItem(item)));
+    assertEquals(SPACE_DRIVE + "/Documents", guard.getStoredParentPath((Node) session.getItem(deletedFolder)));
+    assertEquals(deletedFolder, guard.getStoredParentPath((Node) session.getItem(document)));
+    assertNull(guard.getStoredDriveRoot((Node) session.getItem(binFolder)));
+    assertNull(guard.getStoredParentPath((Node) session.getItem(TRASH + "/Groups")));
+  }
+
+  /**
+   * A document may keep the restore location of an earlier stay in the trash
+   * once back in a drive: documents clears it when a folder holding it is
+   * trashed in one save, never when the folder is cloned into the trash, and
+   * ecms' TrashService never clears it. Here the document came back to
+   * another space's drive before its folder was deleted, in the bin and
+   * directly under the trash home: it belongs to the drive its folder was
+   * deleted from, and keeps that folder as its own. Mutant: the nearest
+   * restore location read, the document's stale one: the other space's
+   * drive.
+   */
+  public void testAMarkLeftOnADocumentByAnEarlierStayInTheTrashIsNotRead() throws Exception {
+    addNewNode("Trash");
+    createDrive();
+    Node document = (Node) session.getItem(SPACE_DRIVE + "/Documents/folder/a.docx");
+    document.addMixin(DocumentSpaceGuard.EXO_RESTORE_LOCATION);
+    document.setProperty(DocumentSpaceGuard.EXO_RESTORE_PATH, "/Groups/spaces/guardother/Documents/a.docx");
+    session.save();
+    String deletedFolder = deleteIntoBinFolder(SPACE_DRIVE + "/Documents/folder", binFolder());
+
+    assertEquals(SPACE_DRIVE, guard.getStoredDriveRoot((Node) session.getItem(deletedFolder + "/a.docx")));
+    assertEquals(deletedFolder, guard.getStoredParentPath((Node) session.getItem(deletedFolder + "/a.docx")));
+
+    createDrive();
+    document = (Node) session.getItem(SPACE_DRIVE + "/Documents/folder/a.docx");
+    document.addMixin(DocumentSpaceGuard.EXO_RESTORE_LOCATION);
+    document.setProperty(DocumentSpaceGuard.EXO_RESTORE_PATH, "/Groups/spaces/guardother/Documents/a.docx");
+    session.save();
+    trashService.moveToTrash((Node) session.getItem(SPACE_DRIVE + "/Documents/folder"), sessionProvider, 0);
+    session.save();
+    Node trashed = (Node) session.getItem(TRASH + "/folder/a.docx");
+    assertTrue(trashed.isNodeType(DocumentSpaceGuard.EXO_RESTORE_LOCATION));
+
+    assertEquals(SPACE_DRIVE, guard.getStoredDriveRoot(trashed));
+    assertEquals(TRASH + "/folder", guard.getStoredParentPath(trashed));
+  }
+
+  /**
+   * The layout the trash had before the Recycle Bin, still the one of ecms'
+   * TrashService: the item deleted lies directly under the trash home. Read
+   * the same way.
+   */
+  public void testADocumentDeletedDirectlyUnderTheTrashHomeBelongsToTheDriveItWasDeletedFrom() throws Exception {
+    addNewNode("Trash");
+    createDrive();
+    trashService.moveToTrash((Node) session.getItem(SPACE_DRIVE + "/Documents/folder"), sessionProvider, 0);
+    session.save();
+    String document = TRASH + "/folder/a.docx";
+
+    assertEquals(SPACE_DRIVE, guard.getStoredDriveRoot((Node) session.getItem(document)));
+    assertEquals(SPACE_DRIVE + "/Documents", guard.getStoredParentPath((Node) session.getItem(TRASH + "/folder")));
+    assertEquals(TRASH + "/folder", guard.getStoredParentPath((Node) session.getItem(document)));
+  }
+
+  /**
+   * A document the DLP quarantines carries exo:restoreLocation and its
+   * restore path, as dlp's FileDlpConnector writes them.
+   */
+  public void testAQuarantinedDocumentBelongsToTheDriveItWasTakenFrom() throws Exception {
+    createDrive();
+    addNewNode("Quarantine");
+    session.getWorkspace().move(SPACE_DRIVE + "/Documents/b.docx", QUARANTINE + "/b.docx");
+    Node quarantined = (Node) session.getItem(QUARANTINE + "/b.docx");
+    quarantined.addMixin(DocumentSpaceGuard.EXO_RESTORE_LOCATION);
+    quarantined.setProperty(DocumentSpaceGuard.EXO_RESTORE_PATH, SPACE_DRIVE + "/Documents/b.docx");
+    session.save();
+
+    assertEquals(SPACE_DRIVE, guard.getStoredDriveRoot((Node) session.getItem(QUARANTINE + "/b.docx")));
+    assertEquals(SPACE_DRIVE + "/Documents", guard.getStoredParentPath((Node) session.getItem(QUARANTINE + "/b.docx")));
+  }
+
+  /**
+   * A user may read a document below a deleted folder, through an entry of
+   * its own, and neither that folder nor the bin folders above it: the
+   * restore location is read through a system session. Mutant: the folders
+   * above the document read through the user's session, no restore location
+   * found, no drive.
+   */
+  public void testTheRestoreLocationOfADocumentReadByAUserIsReadThroughASystemSession() throws Exception {
+    addNewNode("Trash");
+    createDrive();
+    Node folder = (Node) session.getItem(SPACE_DRIVE + "/Documents/folder");
+    folder.addMixin("exo:privilegeable");
+    ((ExtendedNode) folder).setPermissions(Map.of("*:/spaces/guardbin", PermissionType.ALL));
+    Node document = folder.getNode("a.docx");
+    document.addMixin("exo:privilegeable");
+    ((ExtendedNode) document).setPermissions(Map.of("john", new String[] { PermissionType.READ }));
+    session.save();
+    String deletedFolder = deleteIntoBinFolder(SPACE_DRIVE + "/Documents/folder", binFolder());
+
+    Session johnSession = repository.login(new CredentialsImpl("john", "gtn".toCharArray()), COLLABORATION_WS);
+    try {
+      assertFalse(johnSession.itemExists(deletedFolder));
+      Node johnsDocument = (Node) johnSession.getItem(deletedFolder + "/a.docx");
+
+      assertEquals(SPACE_DRIVE, guard.getStoredDriveRoot(johnsDocument));
+    } finally {
+      johnSession.logout();
+    }
   }
 
   /**
@@ -274,6 +418,91 @@ public class DocumentSpaceGuardRepositoryTest extends BaseWCMTestCase {
     }
     testNode.remove();
     session.save();
+  }
+
+  /**
+   * A space's drive holding a document and a folder with a document
+   */
+  private void createDrive() throws Exception {
+    removeIfExists(SPACE_DRIVE);
+    Node documents = session.getRootNode();
+    for (String name : (SPACE_DRIVE + "/Documents").substring(1).split("/")) {
+      documents = documents.hasNode(name) ? documents.getNode(name) : documents.addNode(name, "nt:unstructured");
+    }
+    documents.addNode("b.docx", "nt:unstructured");
+    documents.addNode("folder", "nt:unstructured").addNode("a.docx", "nt:unstructured");
+    session.save();
+  }
+
+  /**
+   * The space's bin folder, built as documents builds it on develop
+   * (JCRDocumentsUtil#getRecycleBinFolder): one level per segment of the
+   * space's home path, of the trash home's type, the first one readable by
+   * the system only, none carrying exo:restoreLocation. There each level also
+   * carries documents' exo:recycleBinFolder, which this repository does not
+   * register: the guard's skip of a folder of the bin is pinned on mocks
+   * (DocumentSpaceGuardTest).
+   */
+  private String binFolder() throws Exception {
+    Node level = (Node) session.getItem(TRASH);
+    String levelType = level.getPrimaryNodeType().getName();
+    boolean first = true;
+    for (String name : SPACE_DRIVE.substring(1).split("/")) {
+      if (level.hasNode(name)) {
+        level = level.getNode(name);
+      } else {
+        level = level.addNode(name, levelType);
+        if (first) {
+          level.addMixin("exo:privilegeable");
+          ((ExtendedNode) level).setPermissions(Map.of(IdentityConstants.SYSTEM, PermissionType.ALL));
+        }
+        session.save();
+        level = (Node) session.getItem(level.getPath());
+        if (level.isNodeType(DocumentSpaceGuard.EXO_RESTORE_LOCATION)) {
+          level.removeMixin(DocumentSpaceGuard.EXO_RESTORE_LOCATION);
+          session.save();
+        }
+      }
+      first = false;
+    }
+    return level.getPath();
+  }
+
+  /**
+   * Deletes a node as documents' Recycle Bin does on develop
+   * (TrashStorageImpl#moveToTrash, #writeRestoreLocation): moved into the bin
+   * folder, the item carries exo:restoreLocation, with its restore path, its
+   * workspace and its trash id. A mark a node it holds kept from an earlier
+   * stay in the trash is left, as documents leaves it when the item is cloned
+   * into the trash.
+   *
+   * @return the item's path in the trash
+   */
+  private String deleteIntoBinFolder(String path, String binFolder) throws Exception {
+    String itemPath = binFolder + path.substring(path.lastIndexOf('/'));
+    session.getWorkspace().move(path, itemPath);
+    Node item = (Node) session.getItem(itemPath);
+    if (!item.isNodeType(DocumentSpaceGuard.EXO_RESTORE_LOCATION)) {
+      item.addMixin(DocumentSpaceGuard.EXO_RESTORE_LOCATION);
+    }
+    item.setProperty(DocumentSpaceGuard.EXO_RESTORE_PATH, path);
+    item.setProperty("exo:restoreWorkspace", COLLABORATION_WS);
+    item.setProperty("exo:trashId", UUID.randomUUID().toString());
+    session.save();
+    return itemPath;
+  }
+
+  private void removeTestNodes() throws Exception {
+    removeIfExists(TRASH);
+    removeIfExists(QUARANTINE);
+    removeIfExists(SPACE_DRIVE);
+  }
+
+  private void removeIfExists(String path) throws Exception {
+    if (session.itemExists(path)) {
+      session.getItem(path).remove();
+      session.save();
+    }
   }
 
   private Node versionedDocument(Node parent) throws Exception {
