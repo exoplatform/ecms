@@ -16,7 +16,6 @@
 */
 package org.exoplatform.services.document.tika;
 
-import org.exoplatform.services.document.DocumentReadException;
 import org.exoplatform.services.document.DocumentReaderService;
 import org.exoplatform.services.document.test.BaseStandaloneTest;
 
@@ -78,14 +77,12 @@ public class TestMSXPPTOnTikaDocumentReader extends BaseStandaloneTest
       is = new FileInputStream(file);
       try
       {
-         service.getDocumentReader("application/vnd.openxmlformats-officedocument.presentationml.presentation")
+         String text = service.getDocumentReader("application/vnd.openxmlformats-officedocument.presentationml.presentation")
             .getContentAsText(is);
 
-         fail("An exception is expected");
-      }
-      catch (DocumentReadException e)
-      {
-         // expected
+         assertTrue("The entities must not be expanded", text.length() < 100000);
+         // The payload is in slide 1, whose text is not returned: the text of slide 2 is
+         assertTrue("The ordinary text must still be extracted", text.contains("SLIDE 2"));
       }
       finally
       {

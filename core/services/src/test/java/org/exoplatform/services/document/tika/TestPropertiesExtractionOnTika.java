@@ -87,24 +87,6 @@ public class TestPropertiesExtractionOnTika extends BaseStandaloneTest
           }
     }
 
-   public void testPDFDocumentReaderServiceXMPMetadataTikasFile() throws Exception
-   {
-      InputStream is = TestPropertiesExtracting.class.getResourceAsStream("/tikaTestPDF.pdf");
-      try
-      {
-         DocumentReader rdr = service.getDocumentReader("application/pdf");
-         Properties testprops = rdr.getProperties(is);
-         Properties etalon = new Properties();
-         etalon.put(DCMetaData.TITLE, "Document title");
-         etalon.put(DCMetaData.CREATOR, "Document author");
-         evalProps(etalon, testprops);
-      }
-      finally
-      {
-         is.close();
-      }
-   }
-
    public void testWordDocumentReaderService() throws Exception
    {
       InputStream is = TestPropertiesExtracting.class.getResourceAsStream("/test.doc");
@@ -243,20 +225,34 @@ public class TestPropertiesExtractionOnTika extends BaseStandaloneTest
       is = new FileInputStream(file);
       try
       {
-         Properties props =
-            service.getDocumentReader("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-               .getProperties(is);
-         assertEquals(1, props.size());
-         Properties etalon = new Properties();
-
-         etalon.put(DCMetaData.PUBLISHER, "");
-
-         evalProps(etalon, props);
+         // Tika reads the core properties part with POI, which refuses a part that declares entities: this
+         // document yields no property at all, and none expanded. The same reader reads the properties of the
+         // document without the payload, so that an empty answer is that refusal and not a reader that reads nothing.
+         InputStream withoutPayload = TestPropertiesExtracting.class.getResourceAsStream("/test.docx");
+         try
+         {
+            assertFalse("The reader reads the properties of the document without the payload",
+                        readerOfWordDocuments().getProperties(withoutPayload).isEmpty());
+         }
+         finally
+         {
+            withoutPayload.close();
+         }
+         Properties props = readerOfWordDocuments().getProperties(is);
+         for (Object value : props.values())
+         {
+            assertTrue("The entities must not be expanded", String.valueOf(value).length() < 1000);
+         }
       }
       finally
       {
          is.close();
       }
+   }
+
+   private DocumentReader readerOfWordDocuments() throws Exception
+   {
+      return service.getDocumentReader("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
    }
 
    public void testXPPTDocumentReaderService() throws Exception

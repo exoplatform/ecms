@@ -23,6 +23,28 @@
    <component>
       <key>org.exoplatform.services.document.DocumentReaderService</key>
       <type>org.exoplatform.services.document.impl.tika.TikaDocumentReaderServiceImpl</type>
+      <component-plugins>
+        <component-plugin>
+          <name>pdf.document.reader</name>
+          <set-method>addDocumentReader</set-method>
+          <type>org.exoplatform.services.document.impl.PDFDocumentReader</type>
+          <description>to read the pdf inputstream</description>
+        </component-plugin>
+        <component-plugin>
+          <name>document.readerHTML</name>
+          <set-method>addDocumentReader</set-method>
+          <type>org.exoplatform.services.document.impl.HTMLDocumentReader</type>
+          <description>to read the html inputstream</description>
+        </component-plugin>
+        <component-plugin>
+          <name>TPdocument.reader</name>
+          <set-method>addDocumentReader</set-method>
+          <type>org.exoplatform.services.document.impl.TextPlainDocumentReader</type>
+          <description>to read the plain text inputstream</description>
+          <init-params>
+          </init-params>
+        </component-plugin>
+      </component-plugins>
       <init-params>
         <value-param>
           <name>tika-configuration</name>
