@@ -58,6 +58,8 @@ public class DocumentSpaceGuard {
 
   public static final String   EXO_RESTORE_PATH          = "exo:restorePath";
 
+  public static final String   EXO_RESTORE_LOCATION      = "exo:restoreLocation";
+
   public static final String   ACCESS_MANAGEMENT_LIMITED = "documents.space.accessManagementLimited";
 
   public static final String   KEPT_INSIDE_SHARE         = "documents.space.keptInside.share";
@@ -73,6 +75,9 @@ public class DocumentSpaceGuard {
   private static final Log     LOG                       = ExoLogger.getLogger(DocumentSpaceGuard.class);
 
   private static final String  SPACES_SEGMENT   = "/spaces/";
+
+  /** The documents' mark of a folder of the bin, which is never an item deleted */
+  private static final String  EXO_RECYCLE_BIN_FOLDER = "exo:recycleBinFolder";
 
   /** The root of the documents the DLP quarantines, which carry their restore path */
   private static final String  QUARANTINE_ROOT  = "/Quarantine";
@@ -121,10 +126,13 @@ public class DocumentSpaceGuard {
    * Resolves the space a document belongs to from its stored path: a version
    * by its versionable node, a symlink by its target, a trashed or
    * quarantined node by the restore path of the node trashed or quarantined
-   * with it, read through a system session. The path alone decides otherwise:
-   * nothing above the document is read with the caller's session, which may
-   * not read the folders above its own drive. A personal drive belongs to no
-   * space; a sub-space is a space of its own.
+   * with it, the outermost below the trash home or the quarantine root that
+   * carries exo:restoreLocation, a folder of the bin left aside, whatever
+   * folders of the bin lie between that node and the trash home, read through
+   * a system session ({@link #getRestoreLocation}). The path alone decides
+   * otherwise: nothing above the document is read with the caller's session,
+   * which may not read the folders above its own drive. A personal drive
+   * belongs to no space; a sub-space is a space of its own.
    *
    * @param node a document, a version, a symlink or a folder
    * @return the space whose drive holds it, or null
@@ -327,25 +335,32 @@ public class DocumentSpaceGuard {
 
   /**
    * Reads the path of the folder a node lies in where it is stored: its
-   * parent's path, or, for a node directly under the trash home or the
-   * quarantine root, the parent of its restore path, the folder it was taken
-   * from. A node deeper in a trashed or quarantined folder keeps its parent.
+   * parent's path, or, for the node trashed or quarantined itself (see
+   * {@link #getRestoreLocation}), the parent of its restore path, the folder
+   * it was taken from, whether it lies directly under the trash home or under
+   * a folder of the bin. A node deeper in a trashed or quarantined folder
+   * keeps its parent.
    *
    * @param node a node
-   * @return the folder's path, null for a node directly under the trash home
-   *         or the quarantine root with no restore path
-   * @throws RepositoryException when the node's path, its restore path or the
-   *           trash home for a trashed node cannot be read
+   * @return the folder's path, null for the node trashed or quarantined with
+   *         no restore path, and for any other node directly under the trash
+   *         home or the quarantine root, a folder of the bin included
+   * @throws RepositoryException when the node's path, its restore location or
+   *           the trash home for a trashed node cannot be read
    */
   public String getStoredParentPath(Node node) throws RepositoryException {
     String path = node.getPath();
     int index = path.lastIndexOf('/');
     String parentPath = index > 0 ? path.substring(0, index) : "/";
     String root = getTrashOrQuarantineRoot(node);
-    if (root == null || !parentPath.equals(root)) {
+    if (root == null) {
       return parentPath;
     }
-    String restorePath = getRestorePath(node.getSession().getWorkspace().getName(), path);
+    RestoreLocation location = getRestoreLocation(node.getSession().getWorkspace().getName(), root, path);
+    if (location == null || !location.itemPath().equals(path)) {
+      return parentPath.equals(root) ? null : parentPath;
+    }
+    String restorePath = location.restorePath();
     int restoreIndex = restorePath == null ? -1 : restorePath.lastIndexOf('/');
     return restoreIndex > 0 ? restorePath.substring(0, restoreIndex) : null;
   }
@@ -543,9 +558,10 @@ public class DocumentSpaceGuard {
     }
     String root = getTrashOrQuarantineRoot(document);
     if (root != null) {
-      String restoredPath = root + "/" + StringUtils.substringBefore(path.substring(root.length() + 1), "/");
-      String restorePath = getRestorePath(document.getSession().getWorkspace().getName(), restoredPath);
-      return restorePath == null ? path : restorePath + path.substring(restoredPath.length());
+      RestoreLocation location = getRestoreLocation(document.getSession().getWorkspace().getName(), root, path);
+      if (location != null && location.restorePath() != null) {
+        return location.restorePath() + path.substring(location.itemPath().length());
+      }
     }
     return path;
   }
@@ -573,23 +589,42 @@ public class DocumentSpaceGuard {
   }
 
   /**
-   * Reads the restore path of a trashed or quarantined node through a system
-   * session
+   * Reads, through a system session, the node trashed or quarantined with a
+   * node of the trash or the quarantine: the outermost node at or above it,
+   * below the root, that carries exo:restoreLocation, a folder of the bin left
+   * aside. The item deleted or quarantined carries it, directly under the root
+   * or under the folders of the bin the trash keeps a drive's deleted items
+   * in. A node it holds may still carry one from an earlier stay in the trash,
+   * which is not read. A folder of the bin carries exo:recycleBinFolder, and a
+   * restore location only when the removal of the one an action of the
+   * repository gave it failed. The folders of the bin are readable by the
+   * system only.
    *
    * @param workspace the node's workspace
-   * @param path the node trashed or quarantined, directly under its root
-   * @return its restore path, or null when it carries none
-   * @throws RepositoryException when the node cannot be read
+   * @param root the trash home or the quarantine root the node lies under
+   * @param path the node's path
+   * @return the node trashed or quarantined and its restore path, or null when
+   *         no node from the path up to the root, a folder of the bin left
+   *         aside, carries exo:restoreLocation
+   * @throws RepositoryException when a node on the path cannot be read
    */
-  protected String getRestorePath(String workspace, String path) throws RepositoryException {
+  protected RestoreLocation getRestoreLocation(String workspace, String root, String path) throws RepositoryException {
     SessionProvider systemProvider = SessionProvider.createSystemProvider();
     try {
       Session session = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
-      if (!session.itemExists(path)) {
-        return null;
+      RestoreLocation location = null;
+      for (String itemPath = path; itemPath.startsWith(root + "/"); itemPath = itemPath.substring(0, itemPath.lastIndexOf('/'))) {
+        if (!session.itemExists(itemPath)) {
+          continue;
+        }
+        Node item = (Node) session.getItem(itemPath);
+        if (item.isNodeType(EXO_RESTORE_LOCATION) && !item.isNodeType(EXO_RECYCLE_BIN_FOLDER)) {
+          location = new RestoreLocation(itemPath,
+                                         item.hasProperty(EXO_RESTORE_PATH) ? item.getProperty(EXO_RESTORE_PATH).getString()
+                                                                            : null);
+        }
       }
-      Node node = (Node) session.getItem(path);
-      return node.hasProperty(EXO_RESTORE_PATH) ? node.getProperty(EXO_RESTORE_PATH).getString() : null;
+      return location;
     } finally {
       systemProvider.close();
     }
