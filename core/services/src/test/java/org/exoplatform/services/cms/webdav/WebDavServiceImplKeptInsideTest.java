@@ -324,9 +324,9 @@ public class WebDavServiceImplKeptInsideTest {
   }
 
   /**
-   * The legacy DELETE acts on a link's target too (its activity, the other
-   * links to it): a DELETE of a personal shortcut to a document of the space
-   * is decided as that document
+   * Every method but GET and HEAD is refused on a document of the space, named
+   * through a link included: a DELETE of a personal shortcut to it is decided as
+   * that document, though it removes the shortcut alone
    */
   @Test
   public void testADeleteOfALinkIsDecidedAsItsTarget() throws Exception {
