@@ -83,6 +83,7 @@ import org.exoplatform.services.jcr.access.AccessManager;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.datamodel.QPath;
 import org.exoplatform.services.jcr.ext.app.ThreadLocalSessionProviderService;
 import org.exoplatform.services.jcr.impl.core.SessionImpl;
 import org.exoplatform.services.jcr.webdav.util.InitParamsDefaults;
@@ -117,13 +118,10 @@ import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
-import org.exoplatform.services.jcr.core.ExtendedNode;
-import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.webdav.Depth;
 import org.exoplatform.services.jcr.webdav.PreconditionException;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
-import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
@@ -1437,8 +1435,16 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     }
   }
 
+  /**
+   * Whether the user holds the REMOVE right on a node, checked at the node's own
+   * path as the repository checks it: the owner of a node holds every right on it
+   * in their own personal folder, and only there, which a check without the path
+   * cannot tell.
+   */
   private boolean hasRemoveRight(AccessManager accessManager, Identity identity, Node node) throws RepositoryException {
-    return accessManager.hasPermission(((ExtendedNode) node).getACL(), new String[] { PermissionType.REMOVE }, identity);
+    ExtendedSession session = (ExtendedSession) node.getSession();
+    QPath path = session.getLocationFactory().parseAbsPath(node.getPath()).getInternalPath();
+    return accessManager.hasPermission(((ExtendedNode) node).getACL(), new String[] { PermissionType.REMOVE }, identity, path);
   }
 
   private DocumentAccess readAccess(String workspace, String jcrPath) {
@@ -1773,8 +1779,8 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    * that drive, on the request's side, links on the way followed or not; a user
    * who reads nothing of it gets the method's own answer, as for a path that does
    * not exist), or one whose node, a link decided as its target as the guard
-   * reads it through its own session, belongs to it: DELETE included, which acts
-   * on a link's target too (its activity, the other links to it). A MOVE of a
+   * reads it through its own session, belongs to it: DELETE included, though it
+   * removes a link alone. A MOVE of a
    * link is refused even within its user's own personal drive, where the
    * documents move lets a shortcut go (D-13's reach): this MOVE resolves the
    * path's final link to its target (convertRepoPath) and moves the target,

@@ -16,10 +16,13 @@
  */
 package org.exoplatform.services.cms.webdav;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
@@ -51,6 +54,7 @@ import org.exoplatform.services.ext.action.InvocationContext;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ManageableRepository;
+import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.jcr.impl.ext.action.SessionActionCatalog;
 import org.exoplatform.services.jcr.impl.ext.action.SessionEventMatcher;
 import org.exoplatform.services.jcr.observation.ExtendedEvent;
@@ -77,6 +81,11 @@ public class TestWebDavDeleteRemovalSideEffects extends BaseWCMTestCase {
   private static final String READER = "marry";
 
   private static final String[] READ = new String[] { PermissionType.READ };
+
+  private static final String[] ADD = new String[] { PermissionType.READ, PermissionType.ADD_NODE, PermissionType.SET_PROPERTY };
+
+  /** The personal folder of the owner, where the repository's hierarchy places it */
+  private static final String OWNER_HOME = "/Users/j___/jo___/joh___/john";
 
   private static final String FOLDER_NAME = "deleteSideEffectsFolder";
 
@@ -438,12 +447,84 @@ public class TestWebDavDeleteRemovalSideEffects extends BaseWCMTestCase {
   }
 
   /**
+   * The owner of a file of their own personal folder holds every right on it,
+   * though no entry gives them the REMOVE right: the file is removed, with its
+   * activity. Mutant: the right checked without the file's path refuses it.
+   */
+  public void testAnOwnerWithNoRemoveEntryRemovesAFileOfTheirOwnPersonalFolder() throws Exception {
+    Node ownFolder = addFolderOwnerMayAddTo(getOwnerHome());
+    try {
+      addFileAsOwner(ownFolder.getPath(), "own.docx");
+
+      Response response = delete(OWNER, ownFolder.getPath().substring("/Users/".length()) + "/own.docx");
+
+      assertEquals(204, response.getStatus());
+      session.refresh(false);
+      assertFalse("the file stays", session.itemExists(ownFolder.getPath() + "/own.docx"));
+      assertEquals(List.of(ownFolder.getPath() + "/own.docx"), REMOVED);
+    } finally {
+      session.refresh(false);
+      session.getItem(ownFolder.getPath()).remove();
+      session.save();
+    }
+  }
+
+  /**
+   * The owner of a folder of their own personal folder removes it with the file
+   * it holds: each node below is checked at its own path. Mutant: the nodes
+   * below checked without their path refuse it.
+   */
+  public void testAnOwnerWithNoRemoveEntryRemovesAFolderOfTheirOwnPersonalFolder() throws Exception {
+    Node ownFolder = addFolderOwnerMayAddTo(getOwnerHome());
+    try {
+      service(OWNER);
+      try {
+        Node tree = ((Node) session.getItem(ownFolder.getPath())).addNode("tree", "nt:folder");
+        own(tree);
+      } finally {
+        applySystemSession();
+      }
+      addFileAsOwner(ownFolder.getPath() + "/tree", "own.docx");
+
+      Response response = delete(OWNER, ownFolder.getPath().substring("/Users/".length()) + "/tree");
+
+      assertEquals(204, response.getStatus());
+      session.refresh(false);
+      assertFalse("the folder stays", session.itemExists(ownFolder.getPath() + "/tree"));
+    } finally {
+      session.refresh(false);
+      session.getItem(ownFolder.getPath()).remove();
+      session.save();
+    }
+  }
+
+  /**
+   * Outside their own personal folder, the owner of a file has what its entries
+   * give them: with no REMOVE entry, the removal is refused before anything is
+   * removed.
+   */
+  public void testAnOwnerWithNoRemoveEntryIsRefusedOutsideTheirOwnPersonalFolder() throws Exception {
+    Node sharedFolder = addFolderOwnerMayAddTo(folder);
+    addFileAsOwner(sharedFolder.getPath(), "own.docx");
+
+    Response response = delete(OWNER, FOLDER_NAME + "/" + sharedFolder.getName() + "/own.docx");
+
+    assertEquals(403, response.getStatus());
+    assertTrue("the file was removed", exists(sharedFolder.getName() + "/own.docx"));
+    assertTrue("the activity of the file was removed: " + REMOVED, REMOVED.isEmpty());
+    assertTrue("the removal of the file was started: " + REMOVAL_STARTED, REMOVAL_STARTED.isEmpty());
+  }
+
+  /**
    * COPY with the Overwrite header removes the destination file first, through
-   * the same deletion.
+   * the same deletion. The user may add files to the folder, so the request
+   * reaches that deletion, and may only read the file it names.
    */
   public void testAReaderCopyingOverAFileKeepsTheActivityOfTheFile() throws Exception {
+    letReaderAddToTheFolder();
     addFile(folder, "source.docx");
-    addFile(folder, "overwritten.docx");
+    letReaderOnlyRead(addFile(folder, "overwritten.docx"));
+    service = spy(service);
 
     service(READER);
     try {
@@ -460,6 +541,7 @@ public class TestWebDavDeleteRemovalSideEffects extends BaseWCMTestCase {
       applySystemSession();
     }
 
+    verify(service).delete(any(), endsWith(FOLDER_PATH + "/overwritten.docx"), any(), any());
     assertTrue("the file was removed", exists("overwritten.docx"));
     assertTrue("the activity of the file was removed: " + REMOVED, REMOVED.isEmpty());
     assertFalse("the removal of the file was started: " + REMOVAL_STARTED,
@@ -468,11 +550,14 @@ public class TestWebDavDeleteRemovalSideEffects extends BaseWCMTestCase {
 
   /**
    * MOVE with the Overwrite header removes the destination file first, through
-   * the same deletion.
+   * the same deletion. The user may add files to the folder, so the request
+   * reaches that deletion, and may only read the files.
    */
   public void testAReaderMovingOverAFileKeepsTheActivityOfTheFile() throws Exception {
-    addFile(folder, "moved.docx");
-    addFile(folder, "replaced.docx");
+    letReaderAddToTheFolder();
+    letReaderOnlyRead(addFile(folder, "moved.docx"));
+    letReaderOnlyRead(addFile(folder, "replaced.docx"));
+    service = spy(service);
 
     service(READER);
     try {
@@ -489,11 +574,58 @@ public class TestWebDavDeleteRemovalSideEffects extends BaseWCMTestCase {
       applySystemSession();
     }
 
+    verify(service).delete(any(), endsWith(FOLDER_PATH + "/replaced.docx"), any(), any());
     assertTrue("the file was removed", exists("replaced.docx"));
     assertTrue("the source was removed", exists("moved.docx"));
     assertTrue("the activity of the file was removed: " + REMOVED, REMOVED.isEmpty());
     assertFalse("the removal of the file was started: " + REMOVAL_STARTED,
                 REMOVAL_STARTED.contains(FOLDER_PATH + "/replaced.docx"));
+  }
+
+  private void letReaderAddToTheFolder() throws Exception {
+    ((ExtendedNode) folder).setPermission(READER, ADD);
+    session.save();
+  }
+
+  private void letReaderOnlyRead(Node file) throws Exception {
+    file.addMixin("exo:privilegeable");
+    ((ExtendedNode) file).setPermissions(Map.of(OWNER, PermissionType.ALL, READER, READ));
+    session.save();
+  }
+
+  /** The personal folder of the owner, created when the repository has none yet */
+  private Node getOwnerHome() throws Exception {
+    getService(NodeHierarchyCreator.class).getUserNode(sessionProvider, OWNER);
+    session.refresh(false);
+    return (Node) session.getItem(OWNER_HOME);
+  }
+
+  /** A folder whose list gives its user every right but the REMOVE one, as the folders of a personal drive do */
+  private Node addFolderOwnerMayAddTo(Node parent) throws Exception {
+    Node ownerFolder = parent.addNode("ownerFolder", "nt:unstructured");
+    ownerFolder.addMixin("exo:privilegeable");
+    ((ExtendedNode) ownerFolder).setPermissions(Map.of(OWNER, ADD));
+    session.save();
+    return ownerFolder;
+  }
+
+  private void addFileAsOwner(String parentPath, String name) throws Exception {
+    service(OWNER);
+    try {
+      own(addFile((Node) session.getItem(parentPath), name));
+    } finally {
+      applySystemSession();
+    }
+  }
+
+  /** Marks a node its user just created as theirs, as the repository's action does on the platform */
+  private void own(Node node) throws Exception {
+    if (!node.isNodeType("exo:owneable")) {
+      node.addMixin("exo:owneable");
+    }
+    session.save();
+    assertEquals(OWNER, ((ExtendedNode) node).getACL().getOwner());
+    assertFalse(((ExtendedNode) node).getACL().getPermissions(OWNER).contains(PermissionType.REMOVE));
   }
 
   private Response delete(String user, String path) throws Exception {
