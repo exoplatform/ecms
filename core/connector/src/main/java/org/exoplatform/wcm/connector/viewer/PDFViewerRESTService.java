@@ -19,6 +19,7 @@ package org.exoplatform.wcm.connector.viewer;
 import java.awt.image.BufferedImage;
 import java.awt.image.RenderedImage;
 import java.io.*;
+import java.util.HashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -40,6 +41,8 @@ import org.icepdf.core.util.GraphicsRenderingHints;
 
 import org.exoplatform.services.cache.CacheService;
 import org.exoplatform.services.cache.ExoCache;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.cms.mimetype.DMSMimeTypeResolver;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -68,6 +71,8 @@ public class PDFViewerRESTService implements ResourceContainer {
   private static final int MAX_NAME_LENGTH= 150;
   private static final String LASTMODIFIED = "Last-Modified";
   private static final String PDF_VIEWER_CACHE = "ecms.PDFViewerRestService";
+  /** The channel a refusal of the viewer's file route is logged with */
+  private static final String VIEWER_CHANNEL = "viewer";
   private RepositoryService repositoryService_;
   private ExoCache<Serializable, Object> pdfCache;
   private static final Log LOG  = ExoLogger.getLogger(PDFViewerRESTService.class.getName());
@@ -137,6 +142,7 @@ public class PDFViewerRESTService implements ResourceContainer {
       Session userSession = sessionProvider.getSession(wsName, repository);
       currentNode = userSession.getNodeByUUID(uuid);
       refuseNodeInTheTrash(currentNode, conversationState.getIdentity(), uuid);
+      getDocumentSpaceGuard().checkCanDownload(currentNode, DocumentSpaceGuard.DOWNLOAD_ACTION);
       fileName = Utils.getTitle(currentNode);
       File pdfFile = getPDFDocumentFile(currentNode, repoName);
       is = new FileInputStream(pdfFile);
@@ -147,6 +153,9 @@ public class PDFViewerRESTService implements ResourceContainer {
                      .entity("Document not found")
                      .cacheControl(noStore())
                      .build();
+    } catch (DocumentKeptInsideRefusedException e) {
+      e.audit(conversationState.getIdentity().getUserId(), VIEWER_CHANNEL);
+      return Response.status(Response.Status.FORBIDDEN).entity(e.getMessageCode()).cacheControl(noStore()).build();
     } catch (Exception e) {
       LOG.warn("Error retrieving the documents", e);
       return Response.status(Response.Status.INTERNAL_SERVER_ERROR)
@@ -157,6 +166,28 @@ public class PDFViewerRESTService implements ResourceContainer {
       sessionProvider.close();
     }
     return Response.ok(is).header("Content-Disposition","attachment; filename=\"" + fileName+"\"").cacheControl(privateOnly()).build();
+  }
+
+  /**
+   * Whether a document lies in a space that keeps its documents inside: its
+   * pages stay readable, and no cache, shared or not, keeps them (TR-S10). A
+   * space that cannot be read is taken to keep them inside.
+   */
+  private boolean isKeptInside(Node node) {
+    try {
+      return getDocumentSpaceGuard().getKeptInsideSpace(node, new HashMap<>()) != null;
+    } catch (RepositoryException e) {
+      LOG.debug("Whether the space of a document keeps its documents inside could not be read: its page is not stored", e);
+      return true;
+    }
+  }
+
+  /**
+   * @return the guard deciding, under "Keep documents inside the space",
+   *         whether a document may be downloaded
+   */
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
   }
 
   private Response getImageByPageNumber(String repoName, String wsName, String uuid,
@@ -178,6 +209,7 @@ public class PDFViewerRESTService implements ResourceContainer {
       Session session = sessionProvider.getSession(wsName, repository);
       Node currentNode = session.getNodeByUUID(uuid);
       refuseNodeInTheTrash(currentNode, conversationState.getIdentity(), uuid);
+      CacheControl cacheControl = isKeptInside(currentNode) ? noStore() : privateOnly();
       String lastModified = (String) pdfCache.get(new ObjectKey(bd1.append(bd.toString())
                                                                 .append("/jcr:lastModified").toString()));
       String baseVersion = (String) pdfCache.get(new ObjectKey(bd2.append(bd.toString())
@@ -193,7 +225,7 @@ public class PDFViewerRESTService implements ResourceContainer {
         File file = getPDFDocumentFile(currentNode, repoName);
         is = pushToCache(file, repoName, wsName, uuid, pageNumber, strRotation, strScale, lastModified, baseVersion);
       }
-      return Response.ok(is, "image").header(LASTMODIFIED, lastModified).cacheControl(privateOnly()).build();
+      return Response.ok(is, "image").header(LASTMODIFIED, lastModified).cacheControl(cacheControl).build();
     } catch (AccessDeniedException | ItemNotFoundException e) {
       LOG.debug("Document {} not found or not readable by the current user", uuid, e);
       return Response.status(IdentityConstants.ANONIM.equals(conversationState.getIdentity().getUserId()) ? Response.Status.UNAUTHORIZED

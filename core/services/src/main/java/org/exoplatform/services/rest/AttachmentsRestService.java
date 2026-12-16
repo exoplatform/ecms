@@ -347,6 +347,8 @@ public class AttachmentsRestService implements ResourceContainer {
   @ApiResponses(value = {
           @ApiResponse(responseCode = "303", description = "Request Redirect"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
+          @ApiResponse(responseCode = "403", description = "A file lies in a space keeping its documents inside"),
+          @ApiResponse(responseCode = "404", description = "None of the files was found"),
           @ApiResponse(responseCode = "500", description = "Internal server error") })
   public Response downloadActivityAttachments(@Parameter(description = "Filename to use for download", required = true) @QueryParam("fileName") String fileName,
                                               @RequestBody(description = "List of file attachments to download", required = true) List<ActivityFileAttachment> activityFileAttachments) throws URISyntaxException {
@@ -357,7 +359,16 @@ public class AttachmentsRestService implements ResourceContainer {
       return Response.status(Status.BAD_REQUEST).entity("fileName param is mandatory").build();
     }
 
-    String downloadLink = getDownloadLink(activityFileAttachments, fileName);
+    NodeLocation[] nodeLocations;
+    try {
+      nodeLocations = attachmentService.getDownloadLocations(activityFileAttachments);
+    } catch (DocumentKeptInsideRefusedException e) {
+      e.audit(getCurrentUserIdentity().getUserId(), REST_CHANNEL);
+      return Response.status(Status.FORBIDDEN).entity(e.getMessageCode()).build();
+    } catch (ObjectNotFoundException e) {
+      return Response.status(Status.NOT_FOUND).entity("None of the files was found").build();
+    }
+    String downloadLink = getDownloadLink(nodeLocations, fileName);
     URI location = new URI(downloadLink);
     return Response.seeOther(location).build();
   }
@@ -499,16 +510,13 @@ public class AttachmentsRestService implements ResourceContainer {
     }
   }
 
-  public String getDownloadLink(List<ActivityFileAttachment> activityFileAttachments, String fileName) {
-    NodeLocation[] nodeLocations = new NodeLocation[activityFileAttachments.size()];
-    for (int i = 0; i < activityFileAttachments.size(); i++) {
-      ActivityFileAttachment activityFileAttachment = activityFileAttachments.get(i);
-      nodeLocations[i] = new NodeLocation(activityFileAttachment.getRepository(),
-                                          activityFileAttachment.getWorkspace(),
-                                          activityFileAttachment.getDocPath(),
-                                          activityFileAttachment.getId(),
-                                          false);
-    }
+  /**
+   * @param nodeLocations the files the archive holds, as
+   *          {@link AttachmentService#getDownloadLocations} resolved them
+   * @param fileName the archive's name
+   * @return the link of a download resource archiving them
+   */
+  public String getDownloadLink(NodeLocation[] nodeLocations, String fileName) {
     ActivityFilesDownloadResource dresource = new ActivityFilesDownloadResource(nodeLocations);
     dresource.setDownloadName(fileName);
     String downloadResource = downloadService.addDownloadResource(dresource);

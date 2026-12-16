@@ -78,6 +78,7 @@ import org.exoplatform.services.jcr.core.NamespaceAccessor;
 import org.exoplatform.services.jcr.impl.core.LocationFactory;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.social.core.space.model.Space;
 
 import io.meeds.social.space.security.SpaceSecurityAudit;
@@ -203,16 +204,72 @@ public class WebDavServiceImplKeptInsideTest {
   }
 
   /**
-   * GET and HEAD serve the reading paths: "Keep documents inside the space"
-   * leaves them to their own checks
+   * A user who reads nothing of a space's drive gets GET's and HEAD's own
+   * answer, as for a path that does not exist, whatever the space's setting
    */
   @Test
-  public void testGetAndHeadAreLeftToTheirOwnChecks() throws Exception {
+  public void testGetAndHeadOfAPathTheUserReadsNothingOfGetTheirOwnAnswer() throws Exception {
     when(nodeFinder.getItem(anyString(), anyString(), anyBoolean())).thenThrow(new PathNotFoundException(PROTECTED_PATH));
 
     assertEquals(HTTPStatus.NOT_FOUND, webDavService.get(REPO, PROTECTED, null, null, null, null, null).getStatus());
     assertEquals(HTTPStatus.NOT_FOUND, webDavService.head(REPO, PROTECTED, null).getStatus());
-    verifyNoInteractions(guard);
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(anyLong(), any(), any(), any(), any()), never());
+  }
+
+  /**
+   * Under "Keep documents inside the space", GET and HEAD refuse the download
+   * of a document of such a space that is not an image, a video or an audio
+   * file, with the download code, logged with their method; nobody is exempt,
+   * a platform administrator included. Mutants: GET or HEAD left unchecked,
+   * the copy and move code answered.
+   */
+  @Test
+  public void testGetAndHeadOfADocumentOfASpaceKeepingItsDocumentsInsideAreRefused() {
+    Identity administrator = new Identity("root", List.of(new MembershipEntry("/platform/administrators", "*")));
+    for (Identity identity : List.of(new Identity("mary"), administrator)) {
+      ConversationState.setCurrent(new ConversationState(identity));
+
+      Response get = webDavService.get(REPO, PROTECTED, null, null, null, null, uriInfo);
+      Response head = webDavService.head(REPO, PROTECTED, uriInfo);
+
+      assertEquals(HTTPStatus.FORBIDDEN, get.getStatus());
+      assertEquals(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, get.getEntity());
+      assertEquals(HTTPStatus.FORBIDDEN, head.getStatus());
+      assertEquals(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, head.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "get", identity.getUserId(), "legacyWebDAV"));
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "documentId", "head", identity.getUserId(), "legacyWebDAV"));
+    }
+  }
+
+  /**
+   * A path of such a space that names nothing yet, its folder read by the
+   * user, is refused like every other method's, not answered 404. Mutant: the
+   * not-found branch answering 404 whatever the space.
+   */
+  @Test
+  public void testGetOfAMissingPathOfASpaceKeepingItsDocumentsInsideIsRefused() throws Exception {
+    when(nodeFinder.getItem("collaboration", PROTECTED_PATH, false)).thenThrow(new PathNotFoundException(PROTECTED_PATH));
+    when(nodeFinder.getItem("collaboration", PROTECTED_PATH, true)).thenThrow(new PathNotFoundException(PROTECTED_PATH));
+
+    Response get = webDavService.get(REPO, PROTECTED, null, null, null, null, uriInfo);
+    Response head = webDavService.head(REPO, PROTECTED, uriInfo);
+
+    assertEquals(HTTPStatus.FORBIDDEN, get.getStatus());
+    assertEquals(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, get.getEntity());
+    assertEquals(HTTPStatus.FORBIDDEN, head.getStatus());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, null, "get", "mary", "legacyWebDAV"));
+  }
+
+  /**
+   * When whether a space keeps its documents inside cannot be read, GET and
+   * HEAD refuse, as every other method does
+   */
+  @Test
+  public void testGetAndHeadFailClosed() {
+    when(guard.isDocumentsKeptInside(space)).thenThrow(new IllegalStateException("settings"));
+
+    assertEquals(HTTPStatus.FORBIDDEN, webDavService.get(REPO, PROTECTED, null, null, null, null, uriInfo).getStatus());
+    assertEquals(HTTPStatus.FORBIDDEN, webDavService.head(REPO, PROTECTED, uriInfo).getStatus());
   }
 
   @Test
