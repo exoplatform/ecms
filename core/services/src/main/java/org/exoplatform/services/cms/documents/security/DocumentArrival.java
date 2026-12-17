@@ -31,9 +31,11 @@ import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.NodeIterator;
 import javax.jcr.RepositoryException;
+import javax.jcr.Value;
 import javax.jcr.query.Query;
 
 import org.exoplatform.commons.utils.CommonsUtils;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.AccessControlList;
@@ -74,7 +76,11 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * subtree. The same rules apply node by node through {@link #handleNode},
  * which a restore from the trash or the quarantine, its user being the one who
  * restored the node, the retry of a failure and the upgrade step call; an
- * arrival step that names no origin merges nothing.
+ * arrival step that names no origin merges nothing. Such a request may count,
+ * in the creator's verdict and in the read at an arrival step's origin, the
+ * access the node keeps for its restore from a Recycle Bin, which the restore
+ * gives back once the rules have run: the node is decided on the list it then
+ * holds, and that access is never written here.
  */
 public class DocumentArrival {
 
@@ -245,7 +251,14 @@ public class DocumentArrival {
    * only when the origin's user could read the node at the path the step
    * names, as {@link #arrive(String, String, Space, ArrivalOrigin)} reads it,
    * the node otherwise losing its owner's entries alone; a step naming no
-   * origin merges nothing. The
+   * origin merges nothing. When the request counts the access the node keeps
+   * for its restore ({@link NodeArrivalRequest#keptAccessCounts}), read on the
+   * node at its turn ({@link #getAccessKeptForRestore}), the creator's verdict
+   * reads the list plus that access, and an arrival step's origin reads the
+   * node through it too: the node is decided on the list it holds once the
+   * restore gives that access back, after the rules. That access is never
+   * written here: the rules still transform the list itself, and a guarded
+   * write still compares the list itself. The
    * rules apply in order, from the starting list or the node's current list;
    * a list they leave empty becomes {@link #ADMINISTRATORS} alone, every
    * right, since the repository refuses to save an empty list. The node is
@@ -309,10 +322,12 @@ public class DocumentArrival {
                     space.getSpaceId());
           return NodeArrivalOutcome.of(NodeArrivalStatus.FOLDER_OUTSIDE, current);
         }
+        Map<String, List<String>> kept = request.keptAccessCounts() ? getAccessKeptForRestore(node) : Map.of();
         list = applySteps(session,
                           node,
                           owner,
                           request.startingList() == null ? current : request.startingList(),
+                          kept,
                           parent,
                           folderEntries,
                           request);
@@ -341,7 +356,8 @@ public class DocumentArrival {
    * Tells whether a node's own list shows the space keeps it, as a restore
    * from the trash or the quarantine reads a node it brings back: an entry for
    * the managers, or for every membership, of the space's group gives every
-   * right.
+   * right. The access the node keeps for its restore is not read: it gives a
+   * read alone, never every right.
    *
    * @param accessList a node's own list, null when it has none
    * @param space the space
@@ -359,6 +375,33 @@ public class DocumentArrival {
       }
     }
     return false;
+  }
+
+  /**
+   * Reads the access a node keeps for its restore from a Recycle Bin, as
+   * {@link TrashService#giveKeptAccess} gives it back once the restore's
+   * arrival has run: a read for each identity it keeps (the all-users access
+   * the bin took off its list among them), and a read for the entry of every
+   * membership of each space's group it keeps a share with, the entry a
+   * space's share writes.
+   *
+   * @param node a node
+   * @return the read given back, identity by identity; empty for a node that
+   *         keeps nothing
+   * @throws RepositoryException when the node cannot be read
+   */
+  static Map<String, List<String>> getAccessKeptForRestore(Node node) throws RepositoryException {
+    Map<String, List<String>> kept = new LinkedHashMap<>();
+    if (!node.isNodeType(TrashService.EXO_RESTORE_ACCESS)) {
+      return kept;
+    }
+    for (String reader : readValues(node, TrashService.RESTORE_READERS)) {
+      kept.put(reader, new ArrayList<>(List.of(PermissionType.READ)));
+    }
+    for (String spaceGroupId : readValues(node, TrashService.RESTORE_SPACES)) {
+      kept.put(MembershipEntry.ANY_TYPE + ":" + spaceGroupId, new ArrayList<>(List.of(PermissionType.READ)));
+    }
+    return kept;
   }
 
   /**
@@ -410,7 +453,9 @@ public class DocumentArrival {
    * Tells whether the owner of a node the space keeps keeps their entry: they
    * are still a member of the space, read again at each call, and no other
    * entry of the list matches them, through a membership they hold, read
-   * through the organization's caches, or any.
+   * through the organization's caches, or any. The list is the one the verdict
+   * reads: the node's, plus the access it keeps for its restore when the
+   * request counts it.
    */
   boolean keepsMember(Space space, String owner, Map<String, List<String>> list) throws Exception {
     if (!spaceService.isMember(space.getId(), owner)) {
@@ -474,7 +519,7 @@ public class DocumentArrival {
         ExtendedNode parent = (ExtendedNode) node.getParent();
         parentList = guard.getAccessList(parent);
         parentOwner = parent.getACL().getOwner();
-        merges = mergesFolderEntries(session, node, nodeOrigin, space);
+        merges = mergesFolderEntries(session, node, Map.of(), nodeOrigin, space);
       } catch (ItemNotFoundException e) {
         LOG.debug("Node {} is gone before its turn and is skipped", id);
         return;
@@ -603,10 +648,15 @@ public class DocumentArrival {
     }
   }
 
+  /**
+   * Applies the steps to the starting list, the access the node keeps for its
+   * restore, empty unless the request counts it, read by the verdicts alone.
+   */
   private Map<String, List<String>> applySteps(ExtendedSession session,
                                                ExtendedNode node,
                                                String owner,
                                                Map<String, List<String>> start,
+                                               Map<String, List<String>> kept,
                                                ExtendedNode parent,
                                                List<Map<String, List<String>>> folderEntries,
                                                NodeArrivalRequest request) throws Exception {
@@ -617,10 +667,12 @@ public class DocumentArrival {
       NodeArrivalStep step = request.steps().get(i);
       Map<String, List<String>> withoutOwner = withoutOwner(list, owner, parentList, parentOwner);
       list = switch (step.rule()) {
-      case ARRIVAL -> mergesFolderEntries(session, node, step.origin(), request.space()) ? merged(withoutOwner, folderEntries.get(i))
-                                                                                        : withoutOwner;
+      case ARRIVAL -> mergesFolderEntries(session, node, kept, step.origin(), request.space()) ? merged(withoutOwner,
+                                                                                                       folderEntries.get(i))
+                                                                                              : withoutOwner;
       case REMOVAL -> withoutOwner;
-      case MEMBER_KEEP -> list.containsKey(owner) && keepsMember(request.space(), owner, list) ? list : withoutOwner;
+      case MEMBER_KEEP -> list.containsKey(owner) && keepsMember(request.space(), owner, merged(list, kept)) ? list
+                                                                                                            : withoutOwner;
       };
     }
     return orAdministrators(list);
@@ -630,14 +682,19 @@ public class DocumentArrival {
    * Tells whether an arrival merges the folder's entries into a node: when its
    * read was checked when it was linked to the entity it is copied from
    * ({@link ArrivalOrigin#linked}), else when the origin's user could read it
-   * at the path it came from; never without an origin, whose user is not
+   * at the path it came from, through its list or the access it keeps for its
+   * restore when that counts; never without an origin, whose user is not
    * known. A node that takes no entries is logged.
+   *
+   * @param kept the access the node keeps for its restore, read as part of its
+   *          list; empty when it does not count
    */
   boolean mergesFolderEntries(ExtendedSession session,
                               ExtendedNode node,
+                              Map<String, List<String>> kept,
                               ArrivalOrigin origin,
                               Space space) throws RepositoryException {
-    if (origin != null && (origin.readChecked() || readsAtSource(session, node, origin))) {
+    if (origin != null && (origin.readChecked() || readsAtSource(session, node, kept, origin))) {
       return true;
     }
     LOG.info("Node {} arrives in space {} without its folder's entries: {} could not read it at {},"
@@ -661,10 +718,15 @@ public class DocumentArrival {
    * The user's ownership counts only for an exo:owneable
    * node, whose owner a copy keeps, and only at that path; a copy of a node
    * that is not owneable takes its destination folder's owner. A user no one
-   * knows, or whose identity cannot be built, reads nothing.
+   * knows, or whose identity cannot be built, reads nothing. The access a
+   * node keeps for its restore from a Recycle Bin, when it counts, is read as
+   * part of its list: a user who reads a restored node only through the
+   * all-users access the bin kept aside could read it in the trash.
    *
    * @param session a session of the node's workspace
    * @param node the node, at its destination
+   * @param kept the access the node keeps for its restore, read as part of its
+   *          list; empty when it does not count
    * @param origin who brought the node and the path it came from, the node's
    *          own
    * @return true when that user could read the node there through an entry
@@ -672,7 +734,10 @@ public class DocumentArrival {
    * @throws RepositoryException when the node's list or the access manager
    *           cannot be read
    */
-  boolean readsAtSource(ExtendedSession session, ExtendedNode node, ArrivalOrigin origin) throws RepositoryException {
+  boolean readsAtSource(ExtendedSession session,
+                        ExtendedNode node,
+                        Map<String, List<String>> kept,
+                        ArrivalOrigin origin) throws RepositoryException {
     Identity actor = getActor(origin);
     if (actor == null) {
       return false;
@@ -682,7 +747,7 @@ public class DocumentArrival {
       path = session.getLocationFactory().parseAbsPath(origin.path()).getInternalPath();
     }
     String workspace = origin.workspace() == null ? session.getWorkspace().getName() : origin.workspace();
-    return readsWithoutAdministrators(workspace, node, actor, path);
+    return readsWithoutAdministrators(workspace, node, kept, actor, path);
   }
 
   /**
@@ -709,30 +774,37 @@ public class DocumentArrival {
     }
     ExtendedSession session = (ExtendedSession) node.getSession();
     QPath path = session.getLocationFactory().parseAbsPath(node.getPath()).getInternalPath();
-    return readsWithoutAdministrators(session.getWorkspace().getName(), (ExtendedNode) node, identity, path);
+    return readsWithoutAdministrators(session.getWorkspace().getName(), (ExtendedNode) node, Map.of(), identity, path);
   }
 
   private boolean readsWithoutAdministrators(String workspace,
                                              ExtendedNode node,
+                                             Map<String, List<String>> kept,
                                              Identity identity,
                                              QPath path) throws RepositoryException {
-    return getAccessManager(workspace).hasPermission(withoutAdministrators(node.getACL()),
+    return getAccessManager(workspace).hasPermission(withoutAdministrators(node.getACL(), kept),
                                                      new String[] { PermissionType.READ },
                                                      identity,
                                                      path);
   }
 
   /**
-   * @return a copy of a list, its owner kept, without its
-   *         {@link #ADMINISTRATORS} entry
+   * @param kept the access the node keeps for its restore, added to the list
+   * @return a copy of a list, its owner kept, with the access kept added,
+   *         without any {@link #ADMINISTRATORS} entry
    */
-  private static AccessControlList withoutAdministrators(AccessControlList acl) {
+  private static AccessControlList withoutAdministrators(AccessControlList acl, Map<String, List<String>> kept) {
     List<AccessControlEntry> entries = new ArrayList<>();
     for (AccessControlEntry entry : acl.getPermissionEntries()) {
       if (!ADMINISTRATORS.equals(entry.getIdentity())) {
         entries.add(entry);
       }
     }
+    kept.forEach((identity, permissions) -> {
+      if (!ADMINISTRATORS.equals(identity)) {
+        permissions.forEach(permission -> entries.add(new AccessControlEntry(identity, permission)));
+      }
+    });
     return new AccessControlList(acl.getOwner(), entries);
   }
 
@@ -812,6 +884,16 @@ public class DocumentArrival {
     Map<String, Set<String>> sets = new HashMap<>();
     list.forEach((identity, permissions) -> sets.put(identity, new HashSet<>(permissions)));
     return sets;
+  }
+
+  private static List<String> readValues(Node node, String property) throws RepositoryException {
+    List<String> values = new ArrayList<>();
+    if (node.hasProperty(property)) {
+      for (Value value : node.getProperty(property).getValues()) {
+        values.add(value.getString());
+      }
+    }
+    return values;
   }
 
   private static Map<String, List<String>> getEntries(ExtendedNode node) throws RepositoryException {
