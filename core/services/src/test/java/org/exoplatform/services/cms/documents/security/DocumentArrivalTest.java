@@ -89,14 +89,14 @@ public class DocumentArrivalTest {
     ArrivalOrigin reader = ArrivalOrigin.recorded("james", "collaboration", "/doc");
     ArrivalOrigin other = ArrivalOrigin.recorded("mary", "collaboration", "/doc");
     ArrivalOrigin linked = ArrivalOrigin.linked(null, "collaboration", "/doc");
-    doReturn(true).when(spied).readsAtSource(session, node, reader);
-    doReturn(false).when(spied).readsAtSource(session, node, other);
+    doReturn(true).when(spied).readsAtSource(session, node, Map.of(), reader);
+    doReturn(false).when(spied).readsAtSource(session, node, Map.of(), other);
 
-    assertFalse(spied.mergesFolderEntries(session, node, null, space));
-    assertTrue(spied.mergesFolderEntries(session, node, linked, space));
-    assertTrue(spied.mergesFolderEntries(session, node, reader, space));
-    assertFalse(spied.mergesFolderEntries(session, node, other, space));
-    verify(spied, never()).readsAtSource(session, node, linked);
+    assertFalse(spied.mergesFolderEntries(session, node, Map.of(), null, space));
+    assertTrue(spied.mergesFolderEntries(session, node, Map.of(), linked, space));
+    assertTrue(spied.mergesFolderEntries(session, node, Map.of(), reader, space));
+    assertFalse(spied.mergesFolderEntries(session, node, Map.of(), other, space));
+    verify(spied, never()).readsAtSource(session, node, Map.of(), linked);
   }
 
   /**

@@ -46,6 +46,13 @@ import org.exoplatform.social.core.space.model.Space;
  * @param guarded true when the node is written only while its current list,
  *          null for a node with none of its own, is the expected one
  * @param expectedList the list a guarded write expects
+ * @param keptAccessCounts true when the access the node keeps for its restore
+ *          from a Recycle Bin ({@link DocumentArrival#getAccessKeptForRestore})
+ *          counts in the rules' verdicts, as part of the list the node holds
+ *          once that access is given back: a node a restore brings back, one
+ *          whose restore the retry decides again, one the upgrade reads in the
+ *          trash or the quarantine. That access is never written by the
+ *          rules, nor read by a guarded write's comparison.
  */
 public record NodeArrivalRequest(String workspace,
                                  String nodeId,
@@ -55,7 +62,8 @@ public record NodeArrivalRequest(String workspace,
                                  String source,
                                  Map<String, List<String>> startingList,
                                  boolean guarded,
-                                 Map<String, List<String>> expectedList) {
+                                 Map<String, List<String>> expectedList,
+                                 boolean keptAccessCounts) {
 
   /**
    * @param workspace the node's workspace
@@ -63,10 +71,11 @@ public record NodeArrivalRequest(String workspace,
    * @param space the space the node must still belong to
    * @param step the rule applied to the node's current list
    * @param source the audit line's source
-   * @return a request applying one rule to the node's current list, unguarded
+   * @return a request applying one rule to the node's current list, unguarded,
+   *         the access the node keeps for a restore not counted
    */
   public static NodeArrivalRequest of(String workspace, String nodeId, Space space, NodeArrivalStep step, String source) {
-    return new NodeArrivalRequest(workspace, nodeId, space, null, List.of(step), source, null, false, null);
+    return new NodeArrivalRequest(workspace, nodeId, space, null, List.of(step), source, null, false, null, false);
   }
 
 }
