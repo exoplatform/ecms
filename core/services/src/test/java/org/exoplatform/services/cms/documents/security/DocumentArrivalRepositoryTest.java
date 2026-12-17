@@ -886,6 +886,88 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     assertEquals(list("james", List.of("read")), accessList(DESTINATION + "/doc"));
   }
 
+  /**
+   * 480367 on a node a restore brings back (EXO-95007): the all-users access
+   * the Recycle Bin kept aside for the restore matches the creator once it is
+   * given back, so a member whom nothing else matches loses their entry when
+   * the request counts that access, and keeps it when it does not; the access
+   * kept is never written. Mutants: the access kept not read by the
+   * creator's verdict; the request's flag ignored, that access always
+   * counted; the access kept written with the list.
+   */
+  public void testACreatorTheAllUsersAccessKeptForTheRestoreMatchesLosesTheirEntryWhenItCounts() throws Exception {
+    Map<String, List<String>> held = list("john", ALL, "manager:/spaces/arrivalsales", ALL);
+    String countedId = placed("john", "counted", held);
+    String ignoredId = placed("john", "ignored", held);
+    keptForRestore(DESTINATION + "/counted", IdentityConstants.ANY, null);
+    keptForRestore(DESTINATION + "/ignored", IdentityConstants.ANY, null);
+    when(spaceService.isMember("3", "john")).thenReturn(true);
+    when(authenticator.createIdentity("john")).thenReturn(identity("john", "member:/spaces/arrivalsales"));
+
+    NodeArrivalOutcome counted = newArrival().handleNode(restoring(countedId, NodeArrivalStep.memberKeep(), true));
+    NodeArrivalOutcome ignored = newArrival().handleNode(restoring(ignoredId, NodeArrivalStep.memberKeep(), false));
+
+    assertEquals(NodeArrivalStatus.WRITTEN, counted.status());
+    assertEquals(list("manager:/spaces/arrivalsales", ALL), accessList(DESTINATION + "/counted"));
+    assertEquals(NodeArrivalStatus.UNCHANGED, ignored.status());
+    assertEquals(held, accessList(DESTINATION + "/ignored"));
+    assertEquals(List.of("event=CREATOR_ACCESS_REMOVED space=3 document=" + countedId + " user=john source=restore"),
+                 auditLines());
+  }
+
+  /**
+   * The access kept for a restore counts as the restore gives it back: a
+   * space it keeps a share with as the entry of every membership of the
+   * space's group, which matches a member of it; a reader it keeps that is
+   * someone else matches nothing. Mutants: the shares kept not read; a share
+   * read as its group id alone, which matches no one; every kept reader taken
+   * for a match.
+   */
+  public void testAShareKeptForTheRestoreMatchesTheSpacesMembersAndAnotherReaderNoOne() throws Exception {
+    Map<String, List<String>> held = list("john", ALL, "manager:/spaces/arrivalsales", ALL);
+    String sharedId = placed("john", "shared", held);
+    String otherId = placed("john", "other", held);
+    keptForRestore(DESTINATION + "/shared", null, "/spaces/arrivalsales");
+    keptForRestore(DESTINATION + "/other", "james", null);
+    when(spaceService.isMember("3", "john")).thenReturn(true);
+    when(authenticator.createIdentity("john")).thenReturn(identity("john", "member:/spaces/arrivalsales"));
+
+    newArrival().handleNode(restoring(sharedId, NodeArrivalStep.memberKeep(), true));
+    newArrival().handleNode(restoring(otherId, NodeArrivalStep.memberKeep(), true));
+
+    assertEquals(list("manager:/spaces/arrivalsales", ALL), accessList(DESTINATION + "/shared"));
+    assertEquals(held, accessList(DESTINATION + "/other"));
+  }
+
+  /**
+   * D-41 on a node the space does not keep (EXO-95007): a restorer who reads
+   * it only through the all-users access the Recycle Bin kept aside could
+   * read it in the trash, so the node takes the folder's entries when the
+   * request counts that access, and loses its owner's entries alone when it
+   * does not; the administrators' entry kept for a restore still tells
+   * nothing of an administrator's read. Mutants: the access kept not read by
+   * the origin's read; the flag ignored; the administrators' entry kept
+   * counted.
+   */
+  public void testARestorerWhoReadsOnlyThroughTheAccessKeptForTheRestoreGivesTheFolderEntries() throws Exception {
+    String countedId = placed("john", "counted", list("john", ALL));
+    String ignoredId = placed("john", "ignored", list("john", ALL));
+    String administeredId = placed("john", "administered", list("john", ALL));
+    keptForRestore(DESTINATION + "/counted", IdentityConstants.ANY, null);
+    keptForRestore(DESTINATION + "/ignored", IdentityConstants.ANY, null);
+    keptForRestore(DESTINATION + "/administered", DocumentArrival.ADMINISTRATORS, null);
+
+    newArrival().handleNode(restoring(countedId, NodeArrivalStep.arrival(null, by("james", TRASH + "/counted")), true));
+    newArrival().handleNode(restoring(ignoredId, NodeArrivalStep.arrival(null, by("james", TRASH + "/ignored")), false));
+    newArrival().handleNode(restoring(administeredId,
+                                      NodeArrivalStep.arrival(null, administratorAt(TRASH + "/administered")),
+                                      true));
+
+    assertEquals(merged(list(), accessList(DESTINATION)), accessList(DESTINATION + "/counted"));
+    assertEquals(list(DocumentArrival.ADMINISTRATORS, ALL), accessList(DESTINATION + "/ignored"));
+    assertEquals(list(DocumentArrival.ADMINISTRATORS, ALL), accessList(DESTINATION + "/administered"));
+  }
+
   public void testANodeGoneBeforeItsTurnIsGone() throws Exception {
     String id = placed("john", "doc", list("john", ALL));
     remove(DESTINATION + "/doc");
@@ -949,7 +1031,8 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
                                                                               DocumentArrival.SOURCE_RETRY,
                                                                               before,
                                                                               true,
-                                                                              null));
+                                                                              null,
+                                                                              false));
 
     assertEquals(NodeArrivalOutcome.of(NodeArrivalStatus.NO_LIST, null), skipped);
     assertNull(accessList(DESTINATION + "/skipped"));
@@ -993,7 +1076,8 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
                                                    DocumentArrival.SOURCE_RETRY,
                                                    list("john", ALL, "james", List.of("read")),
                                                    false,
-                                                   null));
+                                                   null,
+                                                   false));
 
     assertEquals(merged(list("james", List.of("read")), accessList(DESTINATION)), accessList(DESTINATION + "/doc"));
   }
@@ -1192,7 +1276,8 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
                                   DocumentArrival.SOURCE_RESTORE,
                                   null,
                                   false,
-                                  null);
+                                  null,
+                                  false);
   }
 
   /**
@@ -1353,6 +1438,39 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
     return NodeArrivalRequest.of(COLLABORATION_WS, id, space, step, source);
   }
 
+  /**
+   * @return a restore's request applying one rule to the node's current list,
+   *         unguarded, counting or not the access it keeps for its restore
+   */
+  private NodeArrivalRequest restoring(String id, NodeArrivalStep step, boolean keptAccessCounts) {
+    return new NodeArrivalRequest(COLLABORATION_WS,
+                                  id,
+                                  space,
+                                  null,
+                                  List.of(step),
+                                  DocumentArrival.SOURCE_RESTORE,
+                                  null,
+                                  false,
+                                  null,
+                                  keptAccessCounts);
+  }
+
+  /**
+   * Keeps on a node access for its restore from a Recycle Bin, through the
+   * trash service as the bin and its listeners keep it: a reader, a space
+   * share, or both.
+   */
+  private void keptForRestore(String path, String reader, String spaceGroupId) throws Exception {
+    Node node = (Node) session.getItem(path);
+    if (reader != null) {
+      trashService.keepReadAccess(node, reader);
+    }
+    if (spaceGroupId != null) {
+      trashService.keepSpaceShare(node, spaceGroupId);
+    }
+    session.save();
+  }
+
   private NodeArrivalRequest guarded(String id, Map<String, List<String>> expected) {
     return new NodeArrivalRequest(COLLABORATION_WS,
                                   id,
@@ -1362,7 +1480,8 @@ public class DocumentArrivalRepositoryTest extends BaseWCMTestCase {
                                   DocumentArrival.SOURCE_RETRY,
                                   null,
                                   true,
-                                  expected);
+                                  expected,
+                                  false);
   }
 
   /**
