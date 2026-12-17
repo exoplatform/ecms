@@ -414,7 +414,12 @@ public class TrashServiceImpl implements TrashService {
    * writers that skipped them give them to a document out of the trash. An
    * identity that already reads it keeps the permissions it has, and another
    * gets the read added to the ones it has. What it kept is forgotten last,
-   * once all is given.
+   * once all is given. Two readers turn what a node keeps into the entries
+   * this gives, a read per reader and the {@code *:<group>} read of each
+   * space: DocumentArrival#getAccessKeptForRestore, for the verdicts of a
+   * restore taken before this runs, and documents'
+   * JCRSpaceDocumentsExposureStorage#getAccessKeptForRestore; a change to what
+   * this gives changes both.
    */
   private void giveKeptAccess(Node node) throws Exception {
     checkOut(node);
