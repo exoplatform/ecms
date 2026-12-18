@@ -78,9 +78,11 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * restored the node, the retry of a failure and the upgrade step call; an
  * arrival step that names no origin merges nothing. Such a request may count,
  * in the creator's verdict and in the read at an arrival step's origin, the
- * access the node keeps for its restore from a Recycle Bin, which the restore
- * gives back once the rules have run: the node is decided on the list it then
- * holds, and that access is never written here.
+ * access the node keeps for its restore from a Recycle Bin, which the Recycle
+ * Bin's restore gives back once the rules have run: the node is decided on the
+ * list it then holds, and that access is never written here. The trash's own
+ * restores never give it back (EXO-97850): a node they bring back is decided
+ * on access it does not get.
  */
 public class DocumentArrival {
 
