@@ -70,6 +70,11 @@ import java.util.Map;
  *          ({@link ArrivalOrigin#linked}), the retry then merging whoever
  *          copied it; null for any other record, a record written without it
  *          included, read as false
+ * @param ownDrive for a restore, true when it brought the node back to the
+ *          drive it was deleted from, which is no arrival: the retry applies
+ *          480367's rule to the node whatever its list, and merges no folder's
+ *          entries; null for any other record, a record written without it
+ *          included, read as false
  */
 public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String nodeId,
@@ -83,7 +88,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String actorId,
                                    String sourceWorkspace,
                                    String sourcePath,
-                                   Boolean readChecked) {
+                                   Boolean readChecked,
+                                   Boolean ownDrive) {
 
   /**
    * @param nodeId the node's id
@@ -114,7 +120,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     origin.actorId(),
                                     origin.workspace(),
                                     origin.path(),
-                                    readChecked(origin));
+                                    readChecked(origin),
+                                    null);
   }
 
   /**
@@ -129,6 +136,33 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
    *          subtree, null for none
    * @param origin who restored the node and the path it came from in the trash
    *          or the quarantine, the node's own
+   * @return the record of a restore from the trash or the quarantine into
+   *         another drive than the node's, whose handling of the node failed
+   */
+  public static ArrivalFailureRecord restore(String nodeId,
+                                             String workspace,
+                                             String drive,
+                                             Map<String, List<String>> accessList,
+                                             String landingFolderId,
+                                             String keptAncestorId,
+                                             ArrivalOrigin origin) {
+    return restore(nodeId, workspace, drive, accessList, landingFolderId, keptAncestorId, origin, false);
+  }
+
+  /**
+   * @param nodeId the node's id
+   * @param workspace the node's workspace
+   * @param drive the path of the drive of the space the restore brought the
+   *          node back to
+   * @param accessList the node's list as it came back, null when its read
+   *          failed
+   * @param landingFolderId the folder the restore landed in
+   * @param keptAncestorId the node's nearest kept ancestor in the restored
+   *          subtree, null for none
+   * @param origin who restored the node and the path it came from in the trash
+   *          or the quarantine, the node's own
+   * @param ownDrive whether the restore brought the node back to the drive it
+   *          was deleted from
    * @return the record of a restore from the trash or the quarantine whose
    *         handling of the node failed
    */
@@ -138,7 +172,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                              Map<String, List<String>> accessList,
                                              String landingFolderId,
                                              String keptAncestorId,
-                                             ArrivalOrigin origin) {
+                                             ArrivalOrigin origin,
+                                             boolean ownDrive) {
     return new ArrivalFailureRecord(ArrivalFailureCase.RESTORE,
                                     nodeId,
                                     workspace,
@@ -151,7 +186,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     origin.actorId(),
                                     origin.workspace(),
                                     origin.path(),
-                                    readChecked(origin));
+                                    readChecked(origin),
+                                    ownDrive ? Boolean.TRUE : null);
   }
 
   /**
@@ -180,6 +216,7 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                     null,
                                     null,
                                     null,
+                                    null,
                                     null);
   }
 
@@ -189,6 +226,15 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
    */
   public ArrivalOrigin toOrigin() {
     return ArrivalOrigin.recorded(actorId, sourceWorkspace, sourcePath, Boolean.TRUE.equals(readChecked));
+  }
+
+  /**
+   * @return true for a restore's record that brought the node back to the
+   *         drive it was deleted from, which the retry handles by 480367's
+   *         rule alone
+   */
+  public boolean returnsToItsDrive() {
+    return failureCase == ArrivalFailureCase.RESTORE && Boolean.TRUE.equals(ownDrive);
   }
 
   private static Boolean readChecked(ArrivalOrigin origin) {

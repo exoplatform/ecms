@@ -30,8 +30,9 @@ public enum ArrivalFailureCase {
 
   /**
    * A node a restore from the trash or the quarantine brought back did not
-   * have its creator's entry handled: a document of the space itself, or a
-   * node whose read failed before the restore could tell
+   * have its creator's entry handled: a document of the space itself, any node
+   * brought back to the drive it was deleted from, or a node whose read failed
+   * before the restore could tell
    */
   RESTORE,
 
