@@ -44,6 +44,7 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
@@ -87,11 +88,18 @@ public class RESTImagesRendererServiceTest {
 
   private MockedStatic<WCMCoreUtils>  wcmCoreUtils;
 
+  private MockedStatic<DocumentSpaceGuard> documentSpaceGuard;
+
   private RESTImagesRendererService   service;
 
   @Before
   public void setUp() throws Exception {
     wcmCoreUtils = mockStatic(WCMCoreUtils.class);
+    // No space keeps its documents inside here: the guard deciding it is a mock
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+    documentSpaceGuard = mockStatic(DocumentSpaceGuard.class,
+                                    invocation -> "getInstance".equals(invocation.getMethod().getName()) ? guard
+                                                                                                         : invocation.callRealMethod());
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(WCMService.class)).thenReturn(wcmService);
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(trashService);
     when(sessionProviderService.getSessionProvider(null)).thenReturn(sessionProvider);
@@ -103,6 +111,7 @@ public class RESTImagesRendererServiceTest {
   @After
   public void tearDown() {
     ConversationState.setCurrent(null);
+    documentSpaceGuard.close();
     wcmCoreUtils.close();
   }
 

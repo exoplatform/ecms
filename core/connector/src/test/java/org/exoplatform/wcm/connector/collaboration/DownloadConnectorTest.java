@@ -44,6 +44,7 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.security.ConversationState;
@@ -76,11 +77,18 @@ public class DownloadConnectorTest {
 
   private MockedStatic<WCMCoreUtils> wcmCoreUtils;
 
+  private MockedStatic<DocumentSpaceGuard> documentSpaceGuard;
+
   private DownloadConnector          connector;
 
   @Before
   public void setUp() throws Exception {
     wcmCoreUtils = mockStatic(WCMCoreUtils.class);
+    // No space keeps its documents inside here: the guard deciding it is a mock
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+    documentSpaceGuard = mockStatic(DocumentSpaceGuard.class,
+                                    invocation -> "getInstance".equals(invocation.getMethod().getName()) ? guard
+                                                                                                         : invocation.callRealMethod());
     wcmCoreUtils.when(WCMCoreUtils::getUserSessionProvider).thenReturn(sessionProvider);
     wcmCoreUtils.when(WCMCoreUtils::getRepository).thenReturn(repository);
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(trashService);
@@ -91,6 +99,7 @@ public class DownloadConnectorTest {
   @After
   public void tearDown() {
     ConversationState.setCurrent(null);
+    documentSpaceGuard.close();
     wcmCoreUtils.close();
   }
 

@@ -4,6 +4,7 @@ import static org.exoplatform.services.wcm.core.NodetypeConstant.*;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 import java.util.*;
@@ -41,6 +42,7 @@ import org.exoplatform.services.cms.documents.DocumentService;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateConfig;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
@@ -442,10 +444,17 @@ public class AttachmentServiceTest extends BaseExoTestCase {
     lenient().when(PermissionUtil.canAddNode(parentNode)).thenReturn(true);
     lenient().when(documentService.createDocumentFromTemplate(parentNode, docTitle, documentTemplate)).thenReturn(node1);
     lenient().when(documentService.getNewDocumentTemplateProviders()).thenReturn(Collections.singletonList(documentTemplateProvider));
-    // when
-    attachmentService.createNewDocument(userIdentity, docTitle, docPath, pathDrive, templateName);
+    // when, in a space keeping its documents inside, as the guard says it is shown
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+    when(guard.isShownKeptInside(eq(node1), any())).thenReturn(true);
+    Attachment created;
+    try (MockedStatic<DocumentSpaceGuard> guardInstance = mockStatic(DocumentSpaceGuard.class)) {
+      guardInstance.when(DocumentSpaceGuard::getInstance).thenReturn(guard);
+      created = attachmentService.createNewDocument(userIdentity, docTitle, docPath, pathDrive, templateName);
+    }
 
-    // then
+    // then the document created from the template is flagged (US6, note 55892)
+    assertTrue(created.getAcl().isKeptInsideSpace());
     //assert created document with add_node permission
     Attachment newCreatedDocument = attachmentService.getAttachmentById(createdDocUUID);
     assertNotNull(newCreatedDocument);

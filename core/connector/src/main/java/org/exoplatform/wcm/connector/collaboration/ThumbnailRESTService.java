@@ -22,6 +22,7 @@ import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 
 import javax.jcr.*;
 import javax.ws.rs.GET;
@@ -33,6 +34,8 @@ import javax.ws.rs.core.Response;
 
 import org.exoplatform.container.component.ComponentPlugin;
 import org.exoplatform.ecm.utils.text.Text;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
@@ -47,7 +50,9 @@ import org.exoplatform.services.jcr.impl.core.NodeImpl;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.rest.resource.ResourceContainer;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
+import org.exoplatform.social.core.space.model.Space;
 
 /**
  * Returns a responding data as a thumbnail image.
@@ -78,6 +83,15 @@ public class ThumbnailRESTService implements ResourceContainer {
    * caller's session, so a shared cache must not keep it for another caller.
    */
   private static final String CACHE_CONTROL_PRIVATE = "private";
+
+  /**
+   * The Cache-Control of every original answer on a node of a space that keeps
+   * its documents inside: no cache, shared or not, keeps it (TR-S10)
+   */
+  private static final String CACHE_CONTROL_NO_STORE = "private, no-store";
+
+  /** The channel a refusal of the original route is logged with */
+  private static final String VIEWER_CHANNEL = "viewer";
 
   /** The media type of every thumbnail and original image answer. */
   private static final String IMAGE_MEDIA_TYPE = "image";
@@ -255,6 +269,21 @@ public class ThumbnailRESTService implements ResourceContainer {
       return Response.status(Response.Status.NOT_FOUND).build();
     }
     Node targetNode = getTargetNode(showingNode);
+    // Under "Keep documents inside the space", the original is served only of
+    // an image, before any conditional answer
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Space keptInsideSpace = guard.getKeptInsideSpace(targetNode, new HashMap<>());
+    if (keptInsideSpace != null && !DocumentSpaceGuard.isStoredAs(targetNode, DocumentSpaceGuard.IMAGE_TYPES)) {
+      DocumentKeptInsideRefusedException refusal = guard.newDownloadRefusal(keptInsideSpace,
+                                                                           targetNode,
+                                                                           DocumentSpaceGuard.DOWNLOAD_ACTION);
+      refusal.audit(getCurrentUser(), VIEWER_CHANNEL);
+      return Response.status(Response.Status.FORBIDDEN)
+                     .entity(refusal.getMessageCode())
+                     .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_NO_STORE)
+                     .build();
+    }
+    String cacheControl = keptInsideSpace == null ? CACHE_CONTROL_PRIVATE : CACHE_CONTROL_NO_STORE;
     if (targetNode.isNodeType("nt:file") || targetNode.isNodeType("nt:resource")) {
       Node content = targetNode;
       if (targetNode.isNodeType("nt:file"))
@@ -268,7 +297,7 @@ public class ThumbnailRESTService implements ResourceContainer {
 
         // Check if cached resource has not been modifed, return 304 code
         if (ifModifiedSinceDate.getTime() >= lastModifiedDate.getTime()) {
-          return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
+          return Response.notModified().header(HttpHeaders.CACHE_CONTROL, cacheControl).build();
         }
       }
 
@@ -280,7 +309,7 @@ public class ThumbnailRESTService implements ResourceContainer {
             InputStream inputStream = content.getProperty("jcr:data").getStream();
             return Response.ok(inputStream, IMAGE_MEDIA_TYPE)
                            .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
-                           .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                           .header(HttpHeaders.CACHE_CONTROL, cacheControl)
                            .build();
           }
         }
@@ -289,8 +318,22 @@ public class ThumbnailRESTService implements ResourceContainer {
 
     return Response.ok()
                    .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
-                   .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                   .header(HttpHeaders.CACHE_CONTROL, cacheControl)
                    .build();
+  }
+
+  /**
+   * @return the guard deciding, under "Keep documents inside the space",
+   *         whether a node's original is served as an image only
+   */
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
+  private static String getCurrentUser() {
+    ConversationState conversationState = ConversationState.getCurrent();
+    return conversationState == null || conversationState.getIdentity() == null ? null
+                                                                                : conversationState.getIdentity().getUserId();
   }
 
 

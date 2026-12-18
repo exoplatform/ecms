@@ -35,6 +35,7 @@ import org.exoplatform.services.cms.documents.listener.RestoredDocumentAccessLis
 import org.exoplatform.services.attachments.service.AttachmentServiceTest;
 import org.exoplatform.services.attachments.service.AttachmentMoveTest;
 import org.exoplatform.services.attachments.service.AttachmentServiceImplTest;
+import org.exoplatform.services.attachments.service.AttachmentDownloadLocationsRepositoryTest;
 import org.exoplatform.services.attachments.storage.AttachmentStorageImplTest;
 import org.exoplatform.services.attachments.utils.EntityBuilderTest;
 import org.exoplatform.services.cms.documents.TestAutoVersionService;
@@ -72,6 +73,7 @@ import org.exoplatform.services.cms.documents.security.DocumentSpaceGuardTest;
 import org.exoplatform.services.cms.webdav.WebDavServiceImplAccessListTest;
 import org.exoplatform.services.cms.webdav.WebDavServiceImplArrivalTest;
 import org.exoplatform.services.cms.webdav.WebDavServiceImplKeptInsideTest;
+import org.exoplatform.services.cms.webdav.TestWebDavKeptInsideRead;
 import org.exoplatform.services.ecm.dms.cms.TestCmsService;
 import org.exoplatform.services.ecm.dms.configuration.TestDMSConfigurationService;
 import org.exoplatform.services.ecm.dms.documents.TestTrashService;
@@ -132,6 +134,7 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   DocumentEditorProviderImplTest.class,
   AttachmentServiceTest.class,
   AttachmentServiceImplTest.class,
+  AttachmentDownloadLocationsRepositoryTest.class,
   AttachmentMoveTest.class,
   EntityBuilderTest.class,
   AttachmentStorageImplTest.class,
@@ -170,7 +173,8 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   UpdateContentPermissionsListenerGrantTest.class,
   WebDavServiceImplAccessListTest.class,
   WebDavServiceImplArrivalTest.class,
-  WebDavServiceImplKeptInsideTest.class
+  WebDavServiceImplKeptInsideTest.class,
+  TestWebDavKeptInsideRead.class
 })
 @ConfigTestCase(BaseWCMTestCase.class)
 public class BaseWCMTestSuite extends BaseExoContainerTestSuite {

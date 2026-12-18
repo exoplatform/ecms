@@ -125,6 +125,8 @@ public class AttachmentServiceImplTest {
 
   private final UserACL         userAcl           = mock(UserACL.class);
 
+  private final DocumentSpaceGuard guard          = mock(DocumentSpaceGuard.class);
+
   private final org.exoplatform.services.security.Identity securityIdentity =
                                                                               mock(org.exoplatform.services.security.Identity.class);
 
@@ -167,6 +169,63 @@ public class AttachmentServiceImplTest {
     doReturn(true).when(attachmentService).canDetach(anyLong(), anyString(), anyLong(), anyString());
     doReturn(userAcl).when(attachmentService).getUserAcl();
     doNothing().when(attachmentService).logNoAclPlugin(anyString());
+    // no space keeps its documents inside, but where a test says so
+    doReturn(guard).when(attachmentService).getDocumentSpaceGuard();
+  }
+
+  /**
+   * The attachments of an entity carry, in their ACL, whether the space of
+   * their document keeps its documents inside (US6, note 55892): a document
+   * whose space cannot be read is marked, and the stub of a document the user
+   * cannot read stays unmarked, its node never read. Mutants: the flag never
+   * set, not failing closed, set on the stub.
+   */
+  @Test
+  public void testTheAttachmentsOfAnEntityAreMarkedWithTheirSpacesSetting() throws Exception {
+    Attachment kept = attachment("kept-id", true);
+    Attachment open = attachment("open-id", true);
+    Attachment unreadable = attachment("unreadable-id", true);
+    Attachment hidden = attachment("hidden-id", false);
+    when(attachmentStorage.getAttachmentsByEntity(ENTITY_ID, ENTITY_TYPE)).thenReturn(List.of(kept, open, unreadable, hidden));
+    doReturn(true).when(attachmentService).canView(anyLong(), anyString(), anyLong(), anyString());
+    doReturn(true).when(attachmentService).canEdit(anyLong(), anyString(), anyLong(), anyString());
+    Node keptNode = mock(Node.class);
+    when(session.getNodeByIdentifier("kept-id")).thenReturn(keptNode);
+    when(session.getNodeByIdentifier("open-id")).thenReturn(mock(Node.class));
+    when(session.getNodeByIdentifier("unreadable-id")).thenThrow(new RepositoryException("gone"));
+    when(guard.isShownKeptInside(eq(keptNode), any())).thenReturn(true);
+
+    List<Attachment> attachments = attachmentService.getAttachmentsByEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE);
+
+    assertTrue(attachments.get(0).getAcl().isKeptInsideSpace());
+    assertFalse(attachments.get(1).getAcl().isKeptInsideSpace());
+    assertTrue("a document whose space cannot be read is marked", attachments.get(2).getAcl().isKeptInsideSpace());
+    assertFalse("the stub of a document the user cannot read stays unmarked", attachments.get(3).getAcl().isKeptInsideSpace());
+    verify(session, never()).getNodeByIdentifier("hidden-id");
+  }
+
+  /**
+   * The attachment an entity's link answers (linkAttachmentToEntity returns
+   * it) carries the flag, and so does the REST entity built from it, which is
+   * what the attachments app reads. Mutants: the flag not set on this read,
+   * dropped by the ACL rebuilt from the plugins.
+   */
+  @Test
+  public void testTheAttachmentOfALinkIsMarkedWithItsSpacesSetting() throws Exception {
+    Attachment kept = attachment("kept-id", true);
+    Node keptNode = mock(Node.class);
+    when(session.getNodeByIdentifier("kept-id")).thenReturn(keptNode);
+    when(guard.isShownKeptInside(eq(keptNode), any())).thenReturn(true);
+    doReturn(true).when(attachmentService).canView(anyLong(), anyString(), anyLong(), anyString());
+    doReturn(true).when(attachmentService).canEdit(anyLong(), anyString(), anyLong(), anyString());
+    Attachment answered;
+    try (MockedStatic<EntityBuilder> entityBuilder = mockStatic(EntityBuilder.class, CALLS_REAL_METHODS)) {
+      entityBuilder.when(() -> EntityBuilder.fromAttachmentNode(any(), any(), any(), any(), any(), eq("kept-id"))).thenReturn(kept);
+      answered = attachmentService.getAttachmentByIdByEntity(ENTITY_TYPE, ENTITY_ID, "kept-id", USER_IDENTITY_ID);
+    }
+
+    assertTrue(answered.getAcl().isKeptInsideSpace());
+    assertTrue(EntityBuilder.fromAttachment(mock(IdentityManager.class), answered).getAcl().isKeptInsideSpace());
   }
 
   /**
