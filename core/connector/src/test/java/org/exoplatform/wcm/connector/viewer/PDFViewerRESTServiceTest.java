@@ -23,6 +23,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -57,6 +58,8 @@ import org.mockito.junit.MockitoJUnitRunner;
 import org.exoplatform.services.cache.CacheService;
 import org.exoplatform.services.cache.ExoCache;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
@@ -68,6 +71,9 @@ import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
+import org.exoplatform.social.core.space.model.Space;
+
+import io.meeds.social.space.security.SpaceSecurityAudit;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class PDFViewerRESTServiceTest {
@@ -94,11 +100,20 @@ public class PDFViewerRESTServiceTest {
 
   private MockedStatic<WCMCoreUtils>  wcmCoreUtils;
 
+  private MockedStatic<DocumentSpaceGuard> documentSpaceGuard;
+
+  private DocumentSpaceGuard          guard;
+
   private PDFViewerRESTService        pdfViewerRESTService;
 
   @Before
   public void setUp() throws Exception {
     wcmCoreUtils = mockStatic(WCMCoreUtils.class);
+    // No space keeps its documents inside here: the guard deciding it is a mock
+    guard = mock(DocumentSpaceGuard.class);
+    documentSpaceGuard = mockStatic(DocumentSpaceGuard.class,
+                                    invocation -> "getInstance".equals(invocation.getMethod().getName()) ? guard
+                                                                                                         : invocation.callRealMethod());
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(PDFViewerService.class)).thenReturn(null);
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(trashService);
     when(cacheService.getCacheInstance(anyString())).thenReturn(pdfCache);
@@ -113,6 +128,7 @@ public class PDFViewerRESTServiceTest {
   @After
   public void tearDown() {
     ConversationState.setCurrent(null);
+    documentSpaceGuard.close();
     wcmCoreUtils.close();
   }
 
@@ -460,6 +476,90 @@ public class PDFViewerRESTServiceTest {
       assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
       ((InputStream) response.getEntity()).close();
     }
+  }
+
+  /**
+   * Under "Keep documents inside the space", the viewer's file route, which
+   * answers the whole file as an attachment, refuses a document of such a
+   * space before it reads the file, logged with the viewer channel; nobody is
+   * exempt. Mutants: the check removed (the file is served), or made after the
+   * file is read (getPDFDocumentFile reached).
+   */
+  @Test
+  public void testThePdfFileOfASpaceKeepingItsDocumentsInsideIsRefused() throws Exception {
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("uuid")).thenReturn(node);
+    DocumentKeptInsideRefusedException refusal = new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD,
+                                                                                     5L,
+                                                                                     "document-id",
+                                                                                     "download");
+    doThrow(refusal).when(guard).checkCanDownload(node, DocumentSpaceGuard.DOWNLOAD_ACTION);
+    PDFViewerRESTService service = spy(pdfViewerRESTService);
+    for (Identity identity : List.of(new Identity("mary"), administrator())) {
+      ConversationState.setCurrent(new ConversationState(identity));
+      try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+        Response response = service.getPDFFile("repository", WORKSPACE, "uuid");
+
+        assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+        assertEquals(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+        assertNoStore(response);
+        audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "document-id", "download", identity.getUserId(), "viewer"));
+      }
+    }
+    verify(service, never()).getPDFDocumentFile(any(), anyString());
+  }
+
+  /**
+   * The page images stay a reading route under "Keep documents inside the
+   * space": a page of a document of such a space is served, never decided as a
+   * download, and no cache, shared or not, keeps it (TR-S10); a page of any
+   * other document stays private only. Mutants: the page refused, the cache
+   * directive left private.
+   */
+  @Test
+  public void testAPageOfADocumentOfASpaceKeepingItsDocumentsInsideIsServedNoStore() throws Exception {
+    File page = File.createTempFile("pdfviewer-page", ".png");
+    page.deleteOnExit();
+    when(pdfCache.get(any())).thenReturn(page.getPath());
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("uuid")).thenReturn(node);
+    Space space = new Space();
+    space.setId(5L);
+    when(guard.getKeptInsideSpace(eq(node), any())).thenReturn(space);
+    DocumentKeptInsideRefusedException refusal = new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD,
+                                                                                     5L,
+                                                                                     "document-id",
+                                                                                     "download");
+    doThrow(refusal).when(guard).checkCanDownload(any(), anyString());
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    Response response = pdfViewerRESTService.getCoverImage("repository", WORKSPACE, "uuid", "1", "0", "1.0");
+
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    assertNoStore(response);
+    ((InputStream) response.getEntity()).close();
+  }
+
+  /**
+   * When whether the space of a document keeps its documents inside cannot be
+   * read, its page is served as one of such a space: no-store. Mutant: the
+   * failure read as not kept inside (the page left private).
+   */
+  @Test
+  public void testAPageOfADocumentWhoseSpaceCannotBeReadIsServedNoStore() throws Exception {
+    File page = File.createTempFile("pdfviewer-page", ".png");
+    page.deleteOnExit();
+    when(pdfCache.get(any())).thenReturn(page.getPath());
+    Node node = mock(Node.class);
+    when(session.getNodeByUUID("uuid")).thenReturn(node);
+    when(guard.getKeptInsideSpace(eq(node), any())).thenThrow(new RepositoryException("settings"));
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    Response response = pdfViewerRESTService.getCoverImage("repository", WORKSPACE, "uuid", "1", "0", "1.0");
+
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    assertNoStore(response);
+    ((InputStream) response.getEntity()).close();
   }
 
   /** A document in the trash. */

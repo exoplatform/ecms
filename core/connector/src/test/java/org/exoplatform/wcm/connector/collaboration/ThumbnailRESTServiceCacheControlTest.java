@@ -18,9 +18,13 @@ package org.exoplatform.wcm.connector.collaboration;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.withSettings;
 import static org.mockito.Mockito.when;
 
@@ -47,6 +51,8 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.container.component.ComponentPlugin;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.cms.thumbnail.ThumbnailPlugin;
@@ -57,7 +63,13 @@ import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.impl.core.NodeImpl;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
+import org.exoplatform.social.core.space.model.Space;
+
+import io.meeds.social.space.security.SpaceSecurityAudit;
 
 /**
  * A thumbnail is read in the caller's session, so every 200 and 304 answer of
@@ -117,6 +129,10 @@ public class ThumbnailRESTServiceCacheControlTest {
 
   private MockedStatic<WCMCoreUtils>           wcmCoreUtils;
 
+  private MockedStatic<DocumentSpaceGuard> documentSpaceGuard;
+
+  private DocumentSpaceGuard                   guard;
+
   private MockedStatic<SessionProviderService> sessionProviderService;
 
   private ThumbnailRESTService                 service;
@@ -124,6 +140,11 @@ public class ThumbnailRESTServiceCacheControlTest {
   @Before
   public void setUp() throws Exception {
     wcmCoreUtils = mockStatic(WCMCoreUtils.class);
+    // No space keeps its documents inside here: the guard deciding it is a mock
+    guard = mock(DocumentSpaceGuard.class);
+    documentSpaceGuard = mockStatic(DocumentSpaceGuard.class,
+                                    invocation -> "getInstance".equals(invocation.getMethod().getName()) ? guard
+                                                                                                         : invocation.callRealMethod());
     // no node of these tests is in the trash, whatever trash rule the connector applies
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(trashService);
     wcmCoreUtils.when(WCMCoreUtils::getUserSessionProvider).thenReturn(sessionProvider);
@@ -150,6 +171,7 @@ public class ThumbnailRESTServiceCacheControlTest {
   @After
   public void tearDown() {
     sessionProviderService.close();
+    documentSpaceGuard.close();
     wcmCoreUtils.close();
   }
 
@@ -273,20 +295,93 @@ public class ThumbnailRESTServiceCacheControlTest {
   }
 
   /**
+   * Under "Keep documents inside the space", the original of an image of such a
+   * space is served, and every answer, a 304 included, carries no-store
+   * (EXO-93225, row #22, TR-S10). Mutant: the cache directive left private.
+   */
+  @Test
+  public void testTheOriginalImageOfASpaceKeepingItsDocumentsInsideIsNoStore() throws Exception {
+    imageIsAFileHandledByAPlugin();
+    keptInside();
+
+    Response response = service.getOriginImage("repository", WORKSPACE, PATH, null);
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    assertEquals("private, no-store", response.getMetadata().getFirst(HttpHeaders.CACHE_CONTROL));
+
+    response = service.getOriginImage("repository", WORKSPACE, PATH, now());
+    assertEquals(Response.Status.NOT_MODIFIED.getStatusCode(), response.getStatus());
+    assertEquals("private, no-store", response.getMetadata().getFirst(HttpHeaders.CACHE_CONTROL));
+  }
+
+  /**
+   * Under "Keep documents inside the space", the original of a PDF of such a
+   * space, which a thumbnail plugin handles, is refused, a conditional request
+   * included, logged with the viewer channel, nobody exempt, a platform
+   * administrator included; it is served once the space no
+   * longer keeps its documents inside. Mutants: the filter removed, or run
+   * after the conditional answer (a 304 then).
+   */
+  @Test
+  public void testTheOriginalOfAPdfOfASpaceKeepingItsDocumentsInsideIsRefused() throws Exception {
+    imageIsAFileHandledByAPlugin("application/pdf");
+    keptInside();
+    Identity administrator = new Identity("root", List.of(new MembershipEntry("/platform/administrators", "*")));
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      for (Identity identity : List.of(new Identity("mary"), administrator)) {
+        ConversationState.setCurrent(new ConversationState(identity));
+        for (String ifModifiedSince : new String[] { null, now() }) {
+          Response response = service.getOriginImage("repository", WORKSPACE, PATH, ifModifiedSince);
+
+          assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+          assertEquals(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+          assertEquals("private, no-store", response.getMetadata().getFirst(HttpHeaders.CACHE_CONTROL));
+        }
+        audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, IDENTIFIER, "download", identity.getUserId(), "viewer"),
+                     times(2));
+      }
+    } finally {
+      ConversationState.setCurrent(null);
+    }
+
+    when(guard.getKeptInsideSpace(any(), anyMap())).thenReturn(null);
+    Response response = service.getOriginImage("repository", WORKSPACE, PATH, null);
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    assertPrivate(response);
+  }
+
+  /** The image lies in a space that keeps its documents inside, as the guard decides it */
+  private void keptInside() throws Exception {
+    Space space = new Space();
+    space.setId(5L);
+    when(guard.getKeptInsideSpace(eq(image), anyMap())).thenReturn(space);
+    when(guard.newDownloadRefusal(space, image, DocumentSpaceGuard.DOWNLOAD_ACTION))
+        .thenAnswer(invocation -> new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD,
+                                                                         5L,
+                                                                         IDENTIFIER,
+                                                                         DocumentSpaceGuard.DOWNLOAD_ACTION));
+  }
+
+  private void imageIsAFileHandledByAPlugin() throws Exception {
+    imageIsAFileHandledByAPlugin(MIME_TYPE);
+  }
+
+  /**
    * The image is an nt:file, modified long before the tests run, whose mime
    * type a thumbnail plugin handles.
    */
-  private void imageIsAFileHandledByAPlugin() throws Exception {
+  private void imageIsAFileHandledByAPlugin(String storedType) throws Exception {
     when(image.isNodeType("nt:file")).thenReturn(true);
+    when(image.hasNode("jcr:content")).thenReturn(true);
     when(image.getNode("jcr:content")).thenReturn(content);
     Property mimeType = mock(Property.class);
-    when(mimeType.getString()).thenReturn(MIME_TYPE);
+    when(mimeType.getString()).thenReturn(storedType);
+    when(content.hasProperty("jcr:mimeType")).thenReturn(true);
     when(content.getProperty("jcr:mimeType")).thenReturn(mimeType);
     when(content.getProperty("jcr:data")).thenAnswer(invocation -> streamProperty());
     Property lastModified = longAgo();
     when(content.getProperty("jcr:lastModified")).thenReturn(lastModified);
     ThumbnailPlugin plugin = mock(ThumbnailPlugin.class, withSettings().extraInterfaces(ComponentPlugin.class));
-    when(plugin.getMimeTypes()).thenReturn(List.of(MIME_TYPE));
+    when(plugin.getMimeTypes()).thenReturn(List.of(storedType));
     when(thumbnailService.getComponentPlugins()).thenReturn(List.of((ComponentPlugin) plugin));
   }
 

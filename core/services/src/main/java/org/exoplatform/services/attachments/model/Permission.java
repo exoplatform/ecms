@@ -37,8 +37,19 @@ public class Permission implements Cloneable, Serializable {
 
   private boolean           canEdit;
 
+  /**
+   * Whether the space of the attachment's document keeps its documents inside:
+   * its download controls are then shown disabled (US6). Never set on the
+   * stub answered for a document the user cannot read.
+   */
+  private boolean           keptInsideSpace;
+
+  public Permission(boolean canAccess, boolean canView, boolean canDetach, boolean canEdit) {
+    this(canAccess, canView, canDetach, canEdit, false);
+  }
+
   @Override
   public Permission clone() { // NOSONAR
-    return new Permission(canAccess, canView, canDetach, canEdit);
+    return new Permission(canAccess, canView, canDetach, canEdit, keptInsideSpace);
   }
 }

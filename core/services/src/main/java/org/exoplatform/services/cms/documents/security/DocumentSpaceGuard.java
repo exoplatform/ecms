@@ -18,11 +18,14 @@
 package org.exoplatform.services.cms.documents.security;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
+import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -70,7 +73,27 @@ public class DocumentSpaceGuard {
 
   public static final String   MOVE_ATTACHMENT_ACTION    = "moveAttachment";
 
+  public static final String   KEPT_INSIDE_DOWNLOAD      = "documents.space.keptInside.download";
+
+  public static final String   DOWNLOAD_ACTION           = "download";
+
+  /** The stored types a reading route serves of an image only */
+  public static final List<String> IMAGE_TYPES           = List.of("image/");
+
+  /** The stored types the legacy WebDAV's readers display: images, and the players' video and audio */
+  public static final List<String> MEDIA_TYPES           = List.of("image/", "video/", "audio/");
+
   private static final String  EXO_PRIVILEGEABLE         = "exo:privilegeable";
+
+  private static final String  NT_FILE                   = "nt:file";
+
+  private static final String  NT_RESOURCE               = "nt:resource";
+
+  private static final String  NT_FROZEN_NODE            = "nt:frozenNode";
+
+  private static final String  JCR_CONTENT               = "jcr:content";
+
+  private static final String  JCR_MIME_TYPE             = "jcr:mimeType";
 
   private static final Log     LOG                       = ExoLogger.getLogger(DocumentSpaceGuard.class);
 
@@ -236,6 +259,108 @@ public class DocumentSpaceGuard {
                                                    getDocumentIdentifier(source),
                                                    action);
     }
+  }
+
+  /**
+   * Reads, as {@link #getDocumentSpace} resolves it, the space a document
+   * belongs to when that space keeps its documents inside: nobody may
+   * download such a document, and a reading route serves it only as what a
+   * browser displays (D-18). Each space is decided once per map, so a request
+   * deciding several documents reads a space's settings once.
+   *
+   * @param node a document, a version, a symlink or a folder; a symlink whose
+   *          target is gone is decided by its own stored path
+   * @param decided the spaces already decided by this request, by id, which
+   *          this call completes
+   * @return the space keeping its documents inside that holds the document,
+   *         or null
+   * @throws RepositoryException when the document's space cannot be read: the
+   *           caller fails closed
+   */
+  public Space getKeptInsideSpace(Node node, Map<Long, Boolean> decided) throws RepositoryException {
+    Space space = getDecidedSpace(node);
+    return space != null && decided.computeIfAbsent(space.getSpaceId(), spaceId -> isDocumentsKeptInside(space)) ? space : null;
+  }
+
+  /**
+   * Tells, for a control's display only, whether the space of a document keeps
+   * its documents inside: read from the space's cached display settings, as
+   * every listing reads them (TR-P1), never from the committed row a refusal
+   * decides on ({@link #getKeptInsideSpace}). A control the flag disables is a
+   * convenience, the routes refuse. The space is resolved as
+   * {@link #getKeptInsideSpace} resolves it; a space whose display settings
+   * cannot be read flags the document.
+   *
+   * @param node a document, a version, a symlink or a folder
+   * @param decided the spaces already decided by this listing, by id, which
+   *          this call completes
+   * @return whether the document's download controls are shown disabled
+   * @throws RepositoryException when the document's space cannot be read: the
+   *           caller flags the document
+   */
+  public boolean isShownKeptInside(Node node, Map<Long, Boolean> decided) throws RepositoryException {
+    Space space = getDecidedSpace(node);
+    return space != null && decided.computeIfAbsent(space.getSpaceId(), spaceId -> isDocumentsKeptInsideShown(space));
+  }
+
+  /**
+   * Refuses the download of a document whose space keeps its documents inside,
+   * as {@link #getKeptInsideSpace} decides it. Nobody is exempt.
+   *
+   * @param node the document asked for; a symlink is decided as its target, a
+   *          version as its versionable document
+   * @param action the operation, reported when the refusal is logged
+   * @throws DocumentKeptInsideRefusedException when the document's space keeps
+   *           its documents inside, carrying the code
+   *           {@link #KEPT_INSIDE_DOWNLOAD} and the identifier of the document
+   *           decided ({@link #getDocumentIdentifier})
+   * @throws RepositoryException when the document's space cannot be read: the
+   *           caller fails closed
+   */
+  public void checkCanDownload(Node node, String action) throws DocumentKeptInsideRefusedException, RepositoryException {
+    Space space = getKeptInsideSpace(node, new HashMap<>());
+    if (space != null) {
+      throw newDownloadRefusal(space, node, action);
+    }
+  }
+
+  /**
+   * @param space the space keeping its documents inside that holds the
+   *          document, as {@link #getKeptInsideSpace} returns it
+   * @param node the document asked for
+   * @param action the operation, reported when the refusal is logged
+   * @return the refusal of a download of the document, with the code
+   *         {@link #KEPT_INSIDE_DOWNLOAD}, naming the document decided
+   *         ({@link #getDocumentIdentifier}); a reading route that serves the
+   *         document only as what a browser displays answers it for anything
+   *         else
+   * @throws RepositoryException when the node's own identifier cannot be read
+   */
+  public DocumentKeptInsideRefusedException newDownloadRefusal(Space space, Node node, String action) throws RepositoryException {
+    return new DocumentKeptInsideRefusedException(KEPT_INSIDE_DOWNLOAD, space.getSpaceId(), getDocumentIdentifier(node), action);
+  }
+
+  /**
+   * Tells whether a file's content is stored with one of the given types, as
+   * its jcr:mimeType holds it: the type the file was stored with, never one
+   * guessed from its name or asked by the client.
+   *
+   * @param file an nt:file, the frozen node of an nt:file's version, or an
+   *          nt:resource
+   * @param typePrefixes the accepted types, each a top-level type and its
+   *          slash ({@link #IMAGE_TYPES}, {@link #MEDIA_TYPES})
+   * @return true when the stored type starts with one of them, whatever its
+   *         case; false for any other node, and for a content that stores no
+   *         type
+   * @throws RepositoryException when the node or its content cannot be read
+   */
+  public static boolean isStoredAs(Node file, List<String> typePrefixes) throws RepositoryException {
+    String mimeType = getStoredMimeType(file);
+    if (mimeType == null) {
+      return false;
+    }
+    String storedType = mimeType.trim().toLowerCase(Locale.ROOT);
+    return typePrefixes.stream().anyMatch(storedType::startsWith);
   }
 
   /**
@@ -564,6 +689,48 @@ public class DocumentSpaceGuard {
       }
     }
     return path;
+  }
+
+  /**
+   * @return the space a document belongs to, as {@link #getDocumentSpace}
+   *         resolves it, a symlink whose target is gone by its own stored path
+   */
+  private Space getDecidedSpace(Node node) throws RepositoryException {
+    try {
+      return getDocumentSpace(node);
+    } catch (ItemNotFoundException e) {
+      if (!linkManager.isLink(node)) {
+        throw e;
+      }
+      LOG.debug("The target of symlink {} is gone: decided by its own path", node.getPath(), e);
+      return getPathSpace(getStoredPath(node));
+    }
+  }
+
+  private boolean isDocumentsKeptInsideShown(Space space) {
+    try {
+      return spaceSecurityService.isDocumentsKeptInside(spaceSecurityService.getDisplaySettings(space));
+    } catch (RuntimeException e) {
+      LOG.debug("The display settings of space {} could not be read: its documents are shown kept inside", space.getSpaceId(), e);
+      return true;
+    }
+  }
+
+  private static String getStoredMimeType(Node file) throws RepositoryException {
+    Node content;
+    if (file.isNodeType(NT_RESOURCE)) {
+      content = file;
+    } else if (isFile(file) && file.hasNode(JCR_CONTENT)) {
+      content = file.getNode(JCR_CONTENT);
+    } else {
+      return null;
+    }
+    return content.hasProperty(JCR_MIME_TYPE) ? content.getProperty(JCR_MIME_TYPE).getString() : null;
+  }
+
+  private static boolean isFile(Node node) throws RepositoryException {
+    return node.isNodeType(NT_FILE)
+        || (node.isNodeType(NT_FROZEN_NODE) && NT_FILE.equals(node.getProperty("jcr:frozenPrimaryType").getString()));
   }
 
   /**

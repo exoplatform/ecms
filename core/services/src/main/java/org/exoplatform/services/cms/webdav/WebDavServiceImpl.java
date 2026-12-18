@@ -53,6 +53,7 @@ import javax.ws.rs.Path;
 import javax.ws.rs.PathParam;
 import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.Context;
+import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.MultivaluedMap;
 import javax.ws.rs.core.Response;
@@ -117,6 +118,7 @@ import org.exoplatform.services.cms.documents.security.ArrivalFailureRecorder;
 import org.exoplatform.services.cms.documents.security.ArrivalOrigin;
 import org.exoplatform.services.cms.documents.security.ArrivalOutcome;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.webdav.Depth;
 import org.exoplatform.services.jcr.webdav.PreconditionException;
@@ -126,8 +128,6 @@ import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 import org.exoplatform.upload.UploadFileValidator;
-
-import io.meeds.social.space.security.SpaceSecurityAudit;
 
 /**
  * This class is used to override the default WebDavServiceImpl in order to support symlinks
@@ -141,6 +141,20 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
 public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDavServiceImpl {
 
   private static final String       LEGACY_WEBDAV_CHANNEL           = "legacyWebDAV";
+
+  private static final String       GET_ACTION                      = "get";
+
+  private static final String       HEAD_ACTION                     = "head";
+
+  /**
+   * The Cache-Control of every answer GET and HEAD give on a node of a space
+   * that keeps its documents inside, replacing the one exo-jcr sets: no cache,
+   * shared or not, keeps it (TR-S10)
+   */
+  private static final String       CACHE_CONTROL_NO_STORE          = "private, no-store";
+
+  /** How exo-jcr's GET reads a version named in the path itself */
+  private static final String       VERSION_IN_PATH                 = "?version=";
 
   private static final String       EXO_PERMISSIONS_LOCAL_NAME      = "permissions";
 
@@ -449,6 +463,14 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     return super.copy(repoName, repoPath, destinationHeader, lockTokenHeader, ifHeader, depthHeader, overwriteHeader, uriInfo, body);
   }
 
+  /**
+   * Under "Keep documents inside the space", GET and HEAD refuse the download
+   * of a path of a space that keeps its documents inside, decided as
+   * {@link #denyKeptInsideAccessIfNeeded} decides every other method, with
+   * the code documents.space.keptInside.download; they still serve a file of
+   * it for reading ({@link #isServedForReading}), every answer then carrying
+   * Cache-Control: no-store, exo-jcr's 304 and 206 included.
+   */
   @GET
   @Path("/{repoName}/{repoPath:.*}/")
   public Response get(@PathParam("repoName") String repoName,
@@ -466,21 +488,35 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
-
+    DocumentKeptInsideRefusedException downloadRefusal;
+    try {
+      downloadRefusal = getKeptInsideRefusal(repoPath, null, DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, GET_ACTION);
+    } catch (Exception e) {
+      LOG.warn("WebDAV {} refused on {}: whether its space keeps its documents inside could not be read", GET_ACTION, repoPath, e);
+      return Response.status(HTTPStatus.FORBIDDEN).build();
+    }
 
     try {
       repoPath = convertRepoPath(repoPath, true);
     } catch (PathNotFoundException exc) {
-      return Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build();
+      return downloadRefusal == null ? Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build()
+                                     : refuse(downloadRefusal);
     } catch (NoSuchWorkspaceException exc) {
-      return Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build();
+      return downloadRefusal == null ? Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build()
+                                     : refuse(downloadRefusal);
     } catch (Exception e) {
       if (LOG.isWarnEnabled()) {
         LOG.warn("Cannot find the item at " + repoName + "/" + repoPath, e);
       }
-      return Response.serverError().build();
+      return downloadRefusal == null ? Response.serverError().build() : refuse(downloadRefusal);
+    }
+    if (downloadRefusal != null && !isServedForReading(repoPath, version)) {
+      return refuse(downloadRefusal);
     }
     Response response = super.get(repoName, repoPath, rangeHeader, ifModifiedSince, ifNoneMatch, version, uriInfo);
+    if (downloadRefusal != null) {
+      response = withNoStore(response);
+    }
     if(HTTPStatus.OK == response.getStatus()) {
       return Response.fromResponse(response)
               .header("Access-Control-Allow-Origin", uriInfo.getRequestUri().getHost())
@@ -509,22 +545,36 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
     if (restrictedFolderAccessResponse != null) {
       return restrictedFolderAccessResponse;
     }
-
+    DocumentKeptInsideRefusedException downloadRefusal;
+    try {
+      downloadRefusal = getKeptInsideRefusal(repoPath, null, DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, HEAD_ACTION);
+    } catch (Exception e) {
+      LOG.warn("WebDAV {} refused on {}: whether its space keeps its documents inside could not be read", HEAD_ACTION, repoPath, e);
+      return Response.status(HTTPStatus.FORBIDDEN).build();
+    }
 
     try {
       repoName = repositoryService.getCurrentRepository().getConfiguration().getName();
       repoPath = convertRepoPath(repoPath, true);
     } catch (PathNotFoundException exc) {
-      return Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build();
+      return downloadRefusal == null ? Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build()
+                                     : refuse(downloadRefusal);
     } catch (NoSuchWorkspaceException exc) {
-      return Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build();
+      return downloadRefusal == null ? Response.status(HTTPStatus.NOT_FOUND).entity(exc.getMessage()).build()
+                                     : refuse(downloadRefusal);
     } catch (Exception e) {
       if (LOG.isWarnEnabled()) {
         LOG.warn("Cannot find the item at " + repoName + "/" + repoPath, e);
       }
-      return Response.serverError().build();
+      return downloadRefusal == null ? Response.serverError().build() : refuse(downloadRefusal);
     }
-    return super.head(repoName, repoPath, uriInfo);
+    if (downloadRefusal == null) {
+      return super.head(repoName, repoPath, uriInfo);
+    }
+    if (!isServedForReading(repoPath, null)) {
+      return refuse(downloadRefusal);
+    }
+    return withNoStore(super.head(repoName, repoPath, uriInfo));
   }
 
   @LOCK
@@ -1811,40 +1861,116 @@ public class WebDavServiceImpl extends org.exoplatform.services.jcr.webdav.WebDa
    */
   private Response denyKeptInsideAccessIfNeeded(String repoPath, String destinationRepoPath, String action) {
     try {
-      DocumentSpaceGuard guard = getDocumentSpaceGuard();
-      Map<Long, Boolean> keptInside = new HashMap<>();
-      Node node = readNode(repoPath);
-      String reachedPath = node == null ? readNearestFolderPath(repoPath) : path(normalizePath(repoPath));
-      Space space = getPathKeptInsideSpace(guard, repoPath, reachedPath, keptInside);
-      boolean refusedByPath = space != null;
-      if (space == null) {
-        Node reached = node == null ? readNode(workspaceName(repoPath), reachedPath) : node;
-        space = getNodeKeptInsideSpace(guard, reached, keptInside);
-      }
-      if (space == null && destinationRepoPath != null) {
-        String destinationFolderPath = readNearestFolderPath(destinationRepoPath);
-        space = getPathKeptInsideSpace(guard, destinationRepoPath, destinationFolderPath, keptInside);
-        if (space == null) {
-          space = getNodeKeptInsideSpace(guard, readNode(workspaceName(destinationRepoPath), destinationFolderPath), keptInside);
-        }
-      }
-      if (space == null) {
-        return null;
-      }
-      String documentId = null;
-      if (node != null) {
-        documentId = refusedByPath ? ((ExtendedNode) node).getIdentifier() : guard.getDocumentIdentifier(node);
-      }
-      SpaceSecurityAudit.actionRefused(space.getSpaceId(),
-                                       documentId,
-                                       action,
-                                       getCurrentUser(),
-                                       LEGACY_WEBDAV_CHANNEL);
-      return Response.status(HTTPStatus.FORBIDDEN).entity(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT).build();
+      DocumentKeptInsideRefusedException refusal = getKeptInsideRefusal(repoPath,
+                                                                         destinationRepoPath,
+                                                                         DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT,
+                                                                         action);
+      return refusal == null ? null : refuse(refusal);
     } catch (Exception e) {
       LOG.warn("WebDAV {} refused on {}: whether its space keeps its documents inside could not be read", action, repoPath, e);
       return Response.status(HTTPStatus.FORBIDDEN).build();
     }
+  }
+
+  /**
+   * Decides a path under "Keep documents inside the space" as
+   * {@link #denyKeptInsideAccessIfNeeded} describes it. The refusal is
+   * returned, not thrown, so that GET and HEAD, which refuse the download of
+   * such a path, can still serve a file of it for reading
+   * ({@link #isServedForReading}).
+   *
+   * @param repoPath the request's path
+   * @param destinationRepoPath the destination of a COPY or a MOVE, null
+   *          otherwise
+   * @param code the refusal's code, its answer's body
+   * @param action the request's method, logged as the refused action
+   * @return the refusal the path gets, naming its space and the document
+   *         decided, the node at a path refused by its drive, a link's target
+   *         for a link refused by its target, none when the path names no
+   *         node; null when the path is not refused
+   * @throws Exception when whether a space keeps its documents inside cannot
+   *           be read: the caller refuses
+   */
+  private DocumentKeptInsideRefusedException getKeptInsideRefusal(String repoPath,
+                                                                  String destinationRepoPath,
+                                                                  String code,
+                                                                  String action) throws Exception {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Map<Long, Boolean> keptInside = new HashMap<>();
+    Node node = readNode(repoPath);
+    String reachedPath = node == null ? readNearestFolderPath(repoPath) : path(normalizePath(repoPath));
+    Space space = getPathKeptInsideSpace(guard, repoPath, reachedPath, keptInside);
+    boolean refusedByPath = space != null;
+    if (space == null) {
+      Node reached = node == null ? readNode(workspaceName(repoPath), reachedPath) : node;
+      space = getNodeKeptInsideSpace(guard, reached, keptInside);
+    }
+    if (space == null && destinationRepoPath != null) {
+      String destinationFolderPath = readNearestFolderPath(destinationRepoPath);
+      space = getPathKeptInsideSpace(guard, destinationRepoPath, destinationFolderPath, keptInside);
+      if (space == null) {
+        space = getNodeKeptInsideSpace(guard, readNode(workspaceName(destinationRepoPath), destinationFolderPath), keptInside);
+      }
+    }
+    if (space == null) {
+      return null;
+    }
+    String documentId = null;
+    if (node != null) {
+      documentId = refusedByPath ? ((ExtendedNode) node).getIdentifier() : guard.getDocumentIdentifier(node);
+    }
+    return new DocumentKeptInsideRefusedException(code, space.getSpaceId(), documentId, action);
+  }
+
+  /**
+   * Answers a refusal under "Keep documents inside the space": 403 with its
+   * code as body, logged with the legacy WebDAV channel.
+   */
+  private Response refuse(DocumentKeptInsideRefusedException refusal) {
+    refusal.audit(getCurrentUser(), LEGACY_WEBDAV_CHANNEL);
+    return Response.status(HTTPStatus.FORBIDDEN).entity(refusal.getMessageCode()).build();
+  }
+
+  /**
+   * Tells whether GET or HEAD still serve, for reading, a path whose download
+   * is refused under "Keep documents inside the space" (D-18): a file whose
+   * stored type is an image, a video or an audio file, which rich text, the
+   * image and video viewers and the attachments' players read from this URL;
+   * for a version, the type its own content stores. A folder, whose GET lists
+   * its children, any other node, a version named in the path itself (exo-jcr's
+   * GET splits it from the path), and a node or a version that cannot be read
+   * are not served.
+   *
+   * @param resolvedRepoPath the path the method serves, its final link
+   *          followed to its target (convertRepoPath), its workspace first
+   * @param version the version asked for, null for the file itself
+   */
+  private boolean isServedForReading(String resolvedRepoPath, String version) {
+    if (resolvedRepoPath.contains(VERSION_IN_PATH)) {
+      return false;
+    }
+    try {
+      Item item = nodeFinder.getItem(workspaceName(resolvedRepoPath), path(resolvedRepoPath), false);
+      if (!item.isNode()) {
+        return false;
+      }
+      Node file = (Node) item;
+      if (version != null) {
+        file = file.getVersionHistory().getVersion(version).getNode("jcr:frozenNode");
+      }
+      return DocumentSpaceGuard.isStoredAs(file, DocumentSpaceGuard.MEDIA_TYPES);
+    } catch (RepositoryException | RuntimeException e) {
+      LOG.debug("WebDAV path {} not served for reading: it could not be read as a file", resolvedRepoPath, e);
+      return false;
+    }
+  }
+
+  /**
+   * @return the answer with Cache-Control: no-store in place of whatever
+   *         exo-jcr set, or did not set on its 304 and 206 answers
+   */
+  private static Response withNoStore(Response response) {
+    return Response.fromResponse(response).header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_NO_STORE).build();
   }
 
   /**

@@ -17,9 +17,12 @@
 package org.exoplatform.services.attachments.service;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
+import org.exoplatform.services.attachments.model.ActivityFileAttachment;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentLink;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.wcm.core.NodeLocation;
 
 import java.util.List;
 
@@ -224,4 +227,25 @@ public interface AttachmentService {
    * @return total number of views
    */
   long markAttachmentAsViewed(String nodeId, String viewer);
+
+  /**
+   * Resolves the files an activity's download archives, each as the archive
+   * reads it through the current user's session: by its id first, then by its
+   * path when the id names nothing the user reads. Under "Keep documents inside
+   * the space", one file of a space that keeps its documents inside refuses the
+   * whole download, whatever path its entry also names.
+   *
+   * @param files the files the download names
+   * @return the location of each file the user reads, by its node's own
+   *         workspace and path, so that the archive reads the node decided; a
+   *         file the user reads neither by id nor by path, or that the trash
+   *         hides from the user, is left out
+   * @throws DocumentKeptInsideRefusedException when one of the files lies in a
+   *           space that keeps its documents inside, carrying the code
+   *           documents.space.keptInside.download
+   * @throws ObjectNotFoundException when every file is left out: the user
+   *           reads none, or the trash hides from the user the ones they read
+   */
+  NodeLocation[] getDownloadLocations(List<ActivityFileAttachment> files) throws DocumentKeptInsideRefusedException,
+                                                                             ObjectNotFoundException;
 }

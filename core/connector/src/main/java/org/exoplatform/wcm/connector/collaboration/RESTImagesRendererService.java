@@ -21,6 +21,7 @@ import java.text.DateFormat;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.HashMap;
 
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
@@ -36,6 +37,8 @@ import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 
 import org.exoplatform.common.http.HTTPStatus;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
@@ -43,9 +46,11 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.rest.resource.ResourceContainer;
+import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.core.WCMService;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
+import org.exoplatform.social.core.space.model.Space;
 
 /**
  * Gets the image binary data of a given image node.
@@ -77,6 +82,15 @@ public class RESTImagesRendererService implements ResourceContainer{
    * session, so a shared cache must not keep it for another caller.
    */
   private static final String CACHE_CONTROL_PRIVATE = "private";
+
+  /**
+   * The Cache-Control of every answer on a node of a space that keeps its
+   * documents inside: no cache, shared or not, keeps it (TR-S10)
+   */
+  private static final String CACHE_CONTROL_NO_STORE = "private, no-store";
+
+  /** The channel a refusal of the image route is logged with */
+  private static final String VIEWER_CHANNEL = "viewer";
 
   /** Default mime type **/
   private static String DEFAULT_MIME_TYPE = "image/jpg";
@@ -119,8 +133,8 @@ public class RESTImagesRendererService implements ResourceContainer{
       Node node = wcmService.getReferencedContent(sessionProvider, workspaceName, nodeIdentifier);
       if (node == null || Utils.isHiddenInTrash(node)) return Response.status(HTTPStatus.NOT_FOUND).build();
 
+      Node dataNode = null;
       if ("file".equals(param)) {
-        Node dataNode = null;
         if(WCMCoreUtils.isNodeTypeOrFrozenType(node, NodetypeConstant.NT_FILE)) {
           dataNode = node;
         }else if(node.isNodeType("nt:versionedChild")) {
@@ -133,9 +147,28 @@ public class RESTImagesRendererService implements ResourceContainer{
         }else {
           return Response.status(HTTPStatus.NOT_FOUND).build();
         }
+      }
 
+      // Under "Keep documents inside the space", the node answered is served
+      // only as an image, whatever the param, before any conditional answer
+      Node servedNode = dataNode == null ? node : dataNode;
+      DocumentSpaceGuard guard = getDocumentSpaceGuard();
+      Space keptInsideSpace = guard.getKeptInsideSpace(servedNode, new HashMap<>());
+      if (keptInsideSpace != null && !DocumentSpaceGuard.isStoredAs(servedNode, DocumentSpaceGuard.IMAGE_TYPES)) {
+        DocumentKeptInsideRefusedException refusal = guard.newDownloadRefusal(keptInsideSpace,
+                                                                             servedNode,
+                                                                             DocumentSpaceGuard.DOWNLOAD_ACTION);
+        refusal.audit(getCurrentUser(), VIEWER_CHANNEL);
+        return Response.status(HTTPStatus.FORBIDDEN)
+                       .entity(refusal.getMessageCode())
+                       .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_NO_STORE)
+                       .build();
+      }
+      String cacheControl = keptInsideSpace == null ? CACHE_CONTROL_PRIVATE : CACHE_CONTROL_NO_STORE;
+
+      if (dataNode != null) {
         if (ifModifiedSince != null && isModified(ifModifiedSince, dataNode) == false) {
-          return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
+          return Response.notModified().header(HttpHeaders.CACHE_CONTROL, cacheControl).build();
         }
 
         DateFormat dateFormat = new SimpleDateFormat(IF_MODIFIED_SINCE_DATE_FORMAT);
@@ -148,7 +181,7 @@ public class RESTImagesRendererService implements ResourceContainer{
         InputStream jcrData = jcrContentNode.getProperty("jcr:data").getStream();
         return Response.ok(jcrData, mimeType)
                        .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
-                       .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                       .header(HttpHeaders.CACHE_CONTROL, cacheControl)
                        .build();
       }
 
@@ -157,14 +190,14 @@ public class RESTImagesRendererService implements ResourceContainer{
         return Response.status(HTTPStatus.NOT_FOUND).build();
       }
       if (ifModifiedSince != null && isModified(ifModifiedSince, node) == false) {
-        return Response.notModified().header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE).build();
+        return Response.notModified().header(HttpHeaders.CACHE_CONTROL, cacheControl).build();
       }
 
       DateFormat dateFormat = new SimpleDateFormat(IF_MODIFIED_SINCE_DATE_FORMAT);
       InputStream jcrData = node.getProperty(param).getStream();
       return Response.ok(jcrData, DEFAULT_MIME_TYPE)
                      .header(LAST_MODIFIED_PROPERTY, dateFormat.format(new Date()))
-                     .header(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_PRIVATE)
+                     .header(HttpHeaders.CACHE_CONTROL, cacheControl)
                      .build();
 
     } catch (PathNotFoundException e) {
@@ -177,6 +210,20 @@ public class RESTImagesRendererService implements ResourceContainer{
       }
       return Response.serverError().build();
     }
+  }
+
+  /**
+   * @return the guard deciding, under "Keep documents inside the space",
+   *         whether a node is served as an image only
+   */
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
+  private static String getCurrentUser() {
+    ConversationState conversationState = ConversationState.getCurrent();
+    return conversationState == null || conversationState.getIdentity() == null ? null
+                                                                                : conversationState.getIdentity().getUserId();
   }
 
   /**

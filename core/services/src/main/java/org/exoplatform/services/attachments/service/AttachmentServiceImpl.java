@@ -33,6 +33,7 @@ import org.exoplatform.container.ExoContainerContext;
 import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.attachments.model.Permission;
+import org.exoplatform.services.attachments.model.ActivityFileAttachment;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.plugin.AttachmentACLPlugin;
@@ -43,6 +44,7 @@ import org.exoplatform.services.cms.documents.DocumentService;
 import org.exoplatform.services.cms.documents.NewDocumentTemplate;
 import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
@@ -54,10 +56,13 @@ import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.wcm.core.NodeLocation;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
+import org.exoplatform.social.core.space.model.Space;
 
 import static org.exoplatform.services.cms.impl.Utils.cleanNameWithAccents;
+import static org.exoplatform.services.cms.impl.Utils.isHiddenInTrash;
 
 public class AttachmentServiceImpl implements AttachmentService {
 
@@ -478,6 +483,7 @@ public class AttachmentServiceImpl implements AttachmentService {
         Permission attachmentACL = new Permission(attachment.getAcl().isCanAccess(), canView, canDetach, canEdit);
         attachment.setAcl(attachmentACL);
       });
+      markKeptInsideSpace(entityAttachments);
     }
     return entityAttachments;
   }
@@ -502,6 +508,7 @@ public class AttachmentServiceImpl implements AttachmentService {
       Permission attachmentACL = new Permission(attachment.getAcl().isCanAccess(), canView, canDetach, canEdit);
 
       attachment.setAcl(attachmentACL);
+      markKeptInsideSpace(session, Collections.singletonList(attachment));
     } catch (Exception e) {
       throw new IllegalStateException("Can't convert attachment JCR node with id " + attachmentId + " to entity", e);
     } finally {
@@ -517,12 +524,14 @@ public class AttachmentServiceImpl implements AttachmentService {
     Session session = null;
     try {
       session = Utils.getSession(sessionProviderService, repositoryService);
-      return EntityBuilder.fromAttachmentNode(repositoryService,
-                                              documentService,
-                                              linkManager,
-                                              Utils.getCurrentWorkspace(repositoryService),
-                                              session,
-                                              attachmentId);
+      Attachment attachment = EntityBuilder.fromAttachmentNode(repositoryService,
+                                                               documentService,
+                                                               linkManager,
+                                                               Utils.getCurrentWorkspace(repositoryService),
+                                                               session,
+                                                               attachmentId);
+      markKeptInsideSpace(session, Collections.singletonList(attachment));
+      return attachment;
     } catch (ObjectNotFoundException e) {
       throw e;
     } catch (Exception e) {
@@ -575,12 +584,14 @@ public class AttachmentServiceImpl implements AttachmentService {
       session.move(attachmentNode.getPath(), destPath);
       Utils.applyFolderVisibility(attachmentNode, destNode);
       session.save();
-      return EntityBuilder.fromAttachmentNode(repositoryService,
-                                              documentService,
-                                              linkManager,
-                                              Utils.getCurrentWorkspace(repositoryService),
-                                              session,
-                                              attachmentId);
+      Attachment movedAttachment = EntityBuilder.fromAttachmentNode(repositoryService,
+                                                                    documentService,
+                                                                    linkManager,
+                                                                    Utils.getCurrentWorkspace(repositoryService),
+                                                                    session,
+                                                                    attachmentId);
+      markKeptInsideSpace(session, Collections.singletonList(movedAttachment));
+      return movedAttachment;
     } catch (SpaceSecurityRefusedException e) {
       throw e;
     } catch (Exception e) {
@@ -653,6 +664,7 @@ public class AttachmentServiceImpl implements AttachmentService {
         Permission attachmentACL = new Permission(attachment.getAcl().isCanAccess(), canView, canDetach, canEdit);
 
         attachment.setAcl(attachmentACL);
+        markKeptInsideSpace(session, Collections.singletonList(attachment));
         return attachment;
       } else {
         throw new IllegalStateException("Document template not available with " + templateName + " as a name");
@@ -795,6 +807,103 @@ public class AttachmentServiceImpl implements AttachmentService {
 
   public void addAttachmentEntityTypePlugin(AttachmentEntityTypePlugin attachmentEntityTypePlugin) {
     this.attachmentPlugins.put(attachmentEntityTypePlugin.getEntityType(), attachmentEntityTypePlugin);
+  }
+
+  /**
+   * {@inheritDoc} The files are read through the current thread's user
+   * session and the trash is tested for the current conversation's identity,
+   * as the archive itself reads them when its download is fetched
+   * (ActivityFilesDownloadResource, through NodeLocation): the decision is
+   * made on what the archive will read, for the user it will read it as. The
+   * archive decides each file again when its download is fetched, since a
+   * space may keep its documents inside by then.
+   */
+  @Override
+  public NodeLocation[] getDownloadLocations(List<ActivityFileAttachment> files) throws DocumentKeptInsideRefusedException,
+                                                                                    ObjectNotFoundException {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Map<Long, Boolean> decided = new HashMap<>();
+    List<NodeLocation> locations = new ArrayList<>();
+    for (ActivityFileAttachment file : files) {
+      Node node = readDownloadedFile(file);
+      if (node == null || isHiddenInTrash(node)) {
+        continue;
+      }
+      try {
+        Space space = guard.getKeptInsideSpace(node, decided);
+        if (space != null) {
+          throw guard.newDownloadRefusal(space, node, DocumentSpaceGuard.DOWNLOAD_ACTION);
+        }
+        locations.add(new NodeLocation(file.getRepository(), node.getSession().getWorkspace().getName(), node.getPath(), null, false));
+      } catch (RepositoryException e) {
+        throw new IllegalStateException("Whether a downloaded file's space keeps its documents inside could not be read", e);
+      }
+    }
+    if (locations.isEmpty()) {
+      throw new ObjectNotFoundException("None of the downloaded files was found");
+    }
+    return locations.toArray(new NodeLocation[0]);
+  }
+
+  /**
+   * Reads a downloaded file as the archive of an activity's files reads it
+   * (ActivityFilesDownloadResource): through the current user's session, by
+   * its id first, then by its path. A file in the trash keeps its id, so
+   * {@link #getDownloadLocations} leaves out a node hidden in the trash from the
+   * current user, as the content download answers it not found.
+   *
+   * @return the node, or null when the user reads it neither way
+   */
+  protected Node readDownloadedFile(ActivityFileAttachment file) {
+    return NodeLocation.getNodeByLocation(new NodeLocation(file.getRepository(),
+                                                           file.getWorkspace(),
+                                                           file.getDocPath(),
+                                                           file.getId(),
+                                                           false));
+  }
+
+  /**
+   * Marks each attachment the user may access with whether the space of its
+   * document keeps its documents inside (note 55892): its download controls
+   * are then shown disabled. The document is read through the user's session
+   * and flagged as {@link DocumentSpaceGuard#isShownKeptInside} flags it, from
+   * the space's cached display settings, a shortcut as its target, each space
+   * once; a document whose space cannot be read is marked, as the documents app
+   * marks it. The stub of a document the user cannot read stays unmarked.
+   */
+  private void markKeptInsideSpace(List<Attachment> attachments) {
+    Session session = null;
+    try {
+      session = Utils.getSession(sessionProviderService, repositoryService);
+      markKeptInsideSpace(session, attachments);
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Can't read the attachments' documents", e);
+    } finally {
+      if (session != null) {
+        session.logout();
+      }
+    }
+  }
+
+  private void markKeptInsideSpace(Session session, List<Attachment> attachments) {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Map<Long, Boolean> decided = new HashMap<>();
+    for (Attachment attachment : attachments) {
+      if (attachment == null || attachment.getAcl() == null || !attachment.getAcl().isCanAccess()) {
+        continue;
+      }
+      boolean keptInside;
+      try {
+        Node node = ((ExtendedSession) session).getNodeByIdentifier(attachment.getId());
+        keptInside = guard.isShownKeptInside(node, decided);
+      } catch (RepositoryException | RuntimeException e) {
+        LOG.debug("Whether the space of attachment {} keeps its documents inside could not be read: marked so",
+                  attachment.getId(),
+                  e);
+        keptInside = true;
+      }
+      attachment.getAcl().setKeptInsideSpace(keptInside);
+    }
   }
 
   /**

@@ -39,6 +39,7 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
 import org.exoplatform.services.cms.thumbnail.ThumbnailService;
@@ -87,6 +88,8 @@ public class ThumbnailRESTServiceTest {
 
   private MockedStatic<WCMCoreUtils>         wcmCoreUtils;
 
+  private MockedStatic<DocumentSpaceGuard> documentSpaceGuard;
+
   private MockedStatic<SessionProviderService> sessionProviderService;
 
   private ThumbnailRESTService               service;
@@ -94,6 +97,11 @@ public class ThumbnailRESTServiceTest {
   @Before
   public void setUp() throws Exception {
     wcmCoreUtils = mockStatic(WCMCoreUtils.class);
+    // No space keeps its documents inside here: the guard deciding it is a mock
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+    documentSpaceGuard = mockStatic(DocumentSpaceGuard.class,
+                                    invocation -> "getInstance".equals(invocation.getMethod().getName()) ? guard
+                                                                                                         : invocation.callRealMethod());
     wcmCoreUtils.when(WCMCoreUtils::getUserSessionProvider).thenReturn(sessionProvider);
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(trashService);
     sessionProviderService = mockStatic(SessionProviderService.class);
@@ -106,6 +114,7 @@ public class ThumbnailRESTServiceTest {
   public void tearDown() {
     ConversationState.setCurrent(null);
     sessionProviderService.close();
+    documentSpaceGuard.close();
     wcmCoreUtils.close();
   }
 

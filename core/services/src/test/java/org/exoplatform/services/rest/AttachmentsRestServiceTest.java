@@ -2,10 +2,13 @@ package org.exoplatform.services.rest;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.download.DownloadService;
+import org.exoplatform.services.attachments.model.ActivityFileAttachment;
+import org.exoplatform.services.attachments.model.ActivityFilesDownloadResource;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.service.AttachmentService;
 import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.wcm.core.NodeLocation;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.junit.Before;
 import org.junit.Test;
@@ -24,6 +27,8 @@ import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mockStatic;
@@ -107,6 +112,70 @@ public class AttachmentsRestServiceTest {
       assertEquals(DocumentSpaceGuard.KEPT_INSIDE_COPY_MOVE_SHORTCUT, response.getEntity());
       audit.verify(() -> SpaceSecurityAudit.actionRefused(7L, "doc1", "moveAttachment", "mary", "REST"));
     }
+  }
+
+  /**
+   * Under "Keep documents inside the space", an activity's download that names
+   * a document of such a space is refused whole, before any download resource
+   * is created, with the download code, logged with the REST channel; one
+   * whose files are all left out (unread, or hidden by the trash) is not
+   * found; otherwise the archive is
+   * built from the locations the Service resolved (EXO-93225, row #24). Nobody
+   * is exempt, a platform administrator included.
+   * Mutants: the check skipped, the resource built from the entries sent.
+   */
+  @Test
+  public void downloadActivityAttachmentsOfASpaceKeepingItsDocumentsInsideIsRefused() throws Exception {
+    AttachmentsRestService service = spy(attachmentsRestService);
+    List<ActivityFileAttachment> files = List.of(new ActivityFileAttachment());
+    // a download the check let through would be redirected to its archive
+    lenient().when(downloadService.getDownloadLink(any())).thenReturn("/portal/download?resourceId=archive");
+    doThrow(new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD,
+                                                   7L,
+                                                   "doc1",
+                                                   DocumentSpaceGuard.DOWNLOAD_ACTION)).when(attachmentService)
+                                                                                       .getDownloadLocations(files);
+
+    org.exoplatform.services.security.Identity administrator =
+                                                             new org.exoplatform.services.security.Identity("root",
+                                                                                                            List.of(new org.exoplatform.services.security.MembershipEntry("/platform/administrators",
+                                                                                                                                                                          "*")));
+    for (org.exoplatform.services.security.Identity user : List.of(new org.exoplatform.services.security.Identity("mary"),
+                                                                    administrator)) {
+      doReturn(user).when(service).getCurrentUserIdentity();
+      try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+        Response response = service.downloadActivityAttachments("files.zip", files);
+
+        assertEquals(403, response.getStatus());
+        assertEquals(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+        audit.verify(() -> SpaceSecurityAudit.actionRefused(7L, "doc1", "download", user.getUserId(), "REST"));
+      }
+    }
+    Mockito.verifyNoInteractions(downloadService);
+
+    doThrow(new ObjectNotFoundException("none")).when(attachmentService).getDownloadLocations(files);
+    assertEquals(404, service.downloadActivityAttachments("files.zip", files).getStatus());
+    Mockito.verifyNoInteractions(downloadService);
+  }
+
+  @Test
+  public void downloadActivityAttachmentsArchivesTheLocationsResolved() throws Exception {
+    List<ActivityFileAttachment> files = List.of(new ActivityFileAttachment());
+    // two files make an archive, whose resource reads no node until it is fetched
+    NodeLocation[] locations = { new NodeLocation("repository", "collaboration", "/Users/a.docx", null, false),
+        new NodeLocation("repository", "collaboration", "/Users/b.docx", null, false) };
+    doReturn(locations).when(attachmentService).getDownloadLocations(files);
+    org.mockito.ArgumentCaptor<ActivityFilesDownloadResource> resource = org.mockito.ArgumentCaptor.forClass(ActivityFilesDownloadResource.class);
+    when(downloadService.addDownloadResource(resource.capture())).thenReturn("resource-id");
+    when(downloadService.getDownloadLink("resource-id")).thenReturn("/portal/download?resourceId=resource-id");
+
+    Response response = attachmentsRestService.downloadActivityAttachments("files.zip", files);
+
+    assertEquals(303, response.getStatus());
+    assertEquals("files.zip", resource.getValue().getDownloadName());
+    java.lang.reflect.Field field = ActivityFilesDownloadResource.class.getDeclaredField("nodeLocations");
+    field.setAccessible(true);
+    assertSame(locations, field.get(resource.getValue()));
   }
 
   /**

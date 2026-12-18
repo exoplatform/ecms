@@ -32,12 +32,14 @@ import org.exoplatform.container.xml.InitParams;
 import org.exoplatform.services.attachments.model.ActivityFileAttachment;
 import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.wcm.core.NodeLocation;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.BaseActivityProcessorPlugin;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
+import org.exoplatform.social.core.space.model.Space;
 
 public class ActivityAttachmentProcessor extends BaseActivityProcessorPlugin {
   private static final Log    LOG        = ExoLogger.getLogger(ActivityAttachmentProcessor.class);
@@ -120,11 +122,42 @@ public class ActivityAttachmentProcessor extends BaseActivityProcessorPlugin {
         fileAttachment.setName(getTitle(contentNode));
         fileAttachment.setLastModified(getLastModified(contentNode));
         fileAttachment.setDeleted(trashService.isInTrash(contentNode) || isQuarantinedItem(contentNode));
+        fileAttachment.setSpaceId(getSpaceId(contentNode));
       } catch (Exception e) {
         fileAttachment.setDeleted(true);
         LOG.warn("Error while geting attached file: {}. Continue retrieving the other attachments anyway.", docPath, e);
       }
     }
+  }
+
+  /**
+   * @return the guard reading which space a document belongs to
+   */
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
+  /**
+   * Reads the space whose drive holds an attached document, as the documents
+   * rules read it ({@link DocumentSpaceGuard#getDocumentSpace}): a shortcut by
+   * its target, a trashed document by its restore path. The activity's answer
+   * marks the file with whether that space keeps its documents inside, at each
+   * answer, so the id alone is kept with the activity. A document whose space
+   * cannot be read that way, a shortcut whose target is gone included, is read
+   * by its own path.
+   *
+   * @return the technical id of the space, null for a document of no space
+   */
+  private String getSpaceId(Node contentNode) throws RepositoryException {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    Space space;
+    try {
+      space = guard.getDocumentSpace(contentNode);
+    } catch (RepositoryException e) {
+      LOG.debug("The space of attached document {} is read by its own path", contentNode.getPath(), e);
+      space = guard.getPathSpace(contentNode.getPath());
+    }
+    return space == null ? null : space.getId();
   }
 
   private String getTitle(Node contentNode) throws RepositoryException {

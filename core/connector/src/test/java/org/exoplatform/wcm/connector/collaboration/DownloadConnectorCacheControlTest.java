@@ -18,11 +18,15 @@ package org.exoplatform.wcm.connector.collaboration;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
+import java.util.List;
 
 import javax.jcr.Node;
 import javax.jcr.Property;
@@ -39,13 +43,21 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
+import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.services.security.Identity;
+import org.exoplatform.services.security.MembershipEntry;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
+
+import io.meeds.social.space.security.SpaceSecurityAudit;
 
 /**
  * A file is downloaded from the caller's session, so the answer that serves it
- * tells a shared cache not to keep it (EXO-95755).
+ * tells a shared cache not to keep it (EXO-95755); a refusal under "Keep
+ * documents inside the space" is kept by no cache (TR-S10, EXO-93225).
  */
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class DownloadConnectorCacheControlTest {
@@ -68,11 +80,20 @@ public class DownloadConnectorCacheControlTest {
 
   private MockedStatic<WCMCoreUtils> wcmCoreUtils;
 
+  private MockedStatic<DocumentSpaceGuard> documentSpaceGuard;
+
+  private DocumentSpaceGuard         guard;
+
   private DownloadConnector          connector;
 
   @Before
   public void setUp() throws Exception {
     wcmCoreUtils = mockStatic(WCMCoreUtils.class);
+    // No space keeps its documents inside here: the guard deciding it is a mock
+    guard = mock(DocumentSpaceGuard.class);
+    documentSpaceGuard = mockStatic(DocumentSpaceGuard.class,
+                                    invocation -> "getInstance".equals(invocation.getMethod().getName()) ? guard
+                                                                                                         : invocation.callRealMethod());
     // no node of these tests is in the trash, whatever trash rule the connector applies
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(trashService);
     wcmCoreUtils.when(WCMCoreUtils::getUserSessionProvider).thenReturn(sessionProvider);
@@ -83,6 +104,7 @@ public class DownloadConnectorCacheControlTest {
 
   @After
   public void tearDown() {
+    documentSpaceGuard.close();
     wcmCoreUtils.close();
   }
 
@@ -96,6 +118,37 @@ public class DownloadConnectorCacheControlTest {
     assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
     assertEquals("private", response.getMetadata().getFirst(HttpHeaders.CACHE_CONTROL));
     assertNotNull("the file keeps its attachment name", response.getMetadata().getFirst("Content-Disposition"));
+  }
+
+  /**
+   * Under "Keep documents inside the space", the content download of a
+   * document of such a space, an image included, is refused before its stream
+   * is opened, logged with the REST channel, and answered no-store (EXO-93225,
+   * row #23); nobody is exempt, a platform administrator included. Mutants:
+   * the check removed, or made after the stream is opened.
+   */
+  @Test
+  public void testTheDownloadOfADocumentOfASpaceKeepingItsDocumentsInsideIsRefused() throws Exception {
+    Node file = file();
+    when(session.getItem("/" + PATH)).thenReturn(file);
+    doThrow(new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, 5L, "document-id", "download"))
+        .when(guard)
+        .checkCanDownload(file, DocumentSpaceGuard.DOWNLOAD_ACTION);
+    Identity administrator = new Identity("root", List.of(new MembershipEntry("/platform/administrators", "*")));
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      for (Identity identity : List.of(new Identity("mary"), administrator)) {
+        ConversationState.setCurrent(new ConversationState(identity));
+        Response response = connector.download(WORKSPACE, PATH, null);
+
+        assertEquals(Response.Status.FORBIDDEN.getStatusCode(), response.getStatus());
+        assertEquals(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, response.getEntity());
+        assertEquals("private, no-store", response.getMetadata().getFirst(HttpHeaders.CACHE_CONTROL));
+        audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "document-id", "download", identity.getUserId(), "REST"));
+      }
+      verify(file.getNode("jcr:content"), never()).getProperty("jcr:data");
+    } finally {
+      ConversationState.setCurrent(null);
+    }
   }
 
   /**
