@@ -42,6 +42,7 @@ import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.services.cache.CacheService;
 import org.exoplatform.services.cache.ExoCache;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.RecycleBinDriveMark;
 import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.cms.jcrext.activity.ActivityCommonService;
 import org.exoplatform.services.cms.link.LinkManager;
@@ -210,7 +211,10 @@ public class TrashServiceImpl implements TrashService {
   }
 
   /**
-   * {@inheritDoc}
+   * {@inheritDoc} A node of the trash workspace is moved back through the
+   * Recycle Bin's drive mark when one is registered: put back into the drive it
+   * was deleted from, it is a restore to its own drive, not an arrival in a
+   * space (Architects Lead, 481621).
    */
   public void restoreFromTrash(String trashNodePath,
                                SessionProvider sessionProvider) throws Exception {
@@ -225,7 +229,12 @@ public class TrashServiceImpl implements TrashService {
     Session restoreSession = sessionProvider.getSession(restoreWorkspace,  manageableRepository);
 
     if (restoreWorkspace.equals(trashWorkspace)) {
-      trashNodeSession.getWorkspace().move(trashNodePath, restorePath);
+      RecycleBinDriveMark driveMark = getDriveMark();
+      if (driveMark == null) {
+        trashNodeSession.getWorkspace().move(trashNodePath, restorePath);
+      } else {
+        driveMark.moveBack(trashNodeSession, trashNodePath, restorePath);
+      }
     } else {
       //clone node
       restoreSession.getWorkspace().clone(
@@ -239,6 +248,13 @@ public class TrashServiceImpl implements TrashService {
     restoreSession.save();
   }
 
+
+  /**
+   * @return the Recycle Bin's drive mark, null when no addon registers one
+   */
+  RecycleBinDriveMark getDriveMark() {
+    return ExoContainerContext.getService(RecycleBinDriveMark.class);
+  }
 
   /**
    * {@inheritDoc}

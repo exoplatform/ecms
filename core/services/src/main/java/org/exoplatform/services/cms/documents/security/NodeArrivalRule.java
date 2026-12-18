@@ -31,8 +31,8 @@ public enum NodeArrivalRule {
    * The owner's other permissions are removed, then the entries of the folder
    * the node arrives in are merged, identity by identity: a node moved or
    * copied into a space's drive, or one a restore from the trash or the
-   * quarantine brings back that the space does not keep, unless the Recycle
-   * Bin named that restore as back to the node's own drive.
+   * quarantine brings back that the space does not keep, unless that restore
+   * was named as back to the node's own drive ({@link RecycleBinDriveMark}).
    */
   ARRIVAL,
 
@@ -47,7 +47,7 @@ public enum NodeArrivalRule {
    * no other entry of the list matches them, through a membership they hold
    * or any: then the list is kept as it is. A node the space keeps, as the
    * upgrade step and a restore of a space's own document read it, and any
-   * node a restore the Recycle Bin named as back to its own drive brings back.
+   * node a restore named as back to its own drive brings back.
    */
   MEMBER_KEEP
 

@@ -40,8 +40,8 @@ import org.exoplatform.social.core.space.model.Space;
  * @param source the audit line's source: {@code arrival} for a node a restore
  *          from the trash or the quarantine brings into the space, D-41's
  *          test reading it as an arrival; {@code restore} for one the space
- *          keeps, or any node a restore the Recycle Bin named as back to its
- *          own drive brings back; {@code retry}; {@code upgrade}
+ *          keeps, or any node a restore named as back to its own drive
+ *          ({@link RecycleBinDriveMark}) brings back; {@code retry}; {@code upgrade}
  * @param startingList the list the rules start from; null for the node's
  *          current list
  * @param guarded true when the node is written only while its current list,

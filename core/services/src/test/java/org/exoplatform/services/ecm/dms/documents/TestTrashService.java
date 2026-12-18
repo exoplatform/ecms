@@ -1,5 +1,7 @@
 package org.exoplatform.services.ecm.dms.documents;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -25,6 +27,7 @@ import org.exoplatform.container.xml.ComponentPlugin;
 import org.exoplatform.container.xml.ExternalComponentPlugins;
 import org.exoplatform.container.xml.PropertiesParam;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.RecycleBinDriveMark;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.relations.RelationsService;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -179,6 +182,42 @@ public class TestTrashService extends BaseWCMTestCase {
     assertEquals("testRestoreFromTrashSameWorkspace failed 3!", 4, testNodeChild);
     assertEquals("testRestoreFromTrashSameWorkspace failed 4 !", 0, trashNodeChild);
 
+    trashNode.remove();
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * A node of the trash workspace goes back through the Recycle Bin's drive
+   * mark when one is registered, which tells the move listener whether the
+   * node is back in the drive it was deleted from; with none, the plain move
+   * of {@link #testRestoreFromTrashSameWorkspace()}.
+   */
+  public void testARestoreMovesTheNodeBackThroughTheDriveMarkWhenOneIsRegistered() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Node testNode = addNewNode("TestNode");
+    testNode.addNode("node0");
+    session.save();
+    trashService.moveToTrash(testNode.getNode("node0"), sessionProvider, 0);
+    session.refresh(false);
+    String trashedPath = trashNode.getNode("node0").getPath();
+    RecycleBinDriveMark driveMark = mock(RecycleBinDriveMark.class);
+    doAnswer(invocation -> {
+      Session moveSession = invocation.getArgument(0);
+      moveSession.getWorkspace().move(invocation.getArgument(1), invocation.getArgument(2));
+      return null;
+    }).when(driveMark).moveBack(any(Session.class), anyString(), anyString());
+    container.registerComponentInstance(RecycleBinDriveMark.class, driveMark);
+    try {
+      trashService.restoreFromTrash(trashedPath, sessionProvider);
+    } finally {
+      container.unregisterComponent(RecycleBinDriveMark.class);
+    }
+
+    verify(driveMark).moveBack(any(Session.class), eq(trashedPath), eq(testNode.getPath() + "/node0"));
+    session.refresh(false);
+    assertTrue(testNode.hasNode("node0"));
+    assertFalse(trashNode.hasNode("node0"));
     trashNode.remove();
     testNode.remove();
     session.save();
