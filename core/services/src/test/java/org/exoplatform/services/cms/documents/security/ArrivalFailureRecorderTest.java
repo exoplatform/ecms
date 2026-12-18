@@ -289,6 +289,52 @@ public class ArrivalFailureRecorderTest {
     assertTrue(errors().isEmpty());
   }
 
+  /**
+   * A restore that brought the node back to the drive it was deleted from
+   * keeps that in its record, which the retry handles by 480367's rule alone
+   * (EXO-95007); a restore into another drive, one written before the field
+   * existed, and a record of another case read it as false. Mutants: the flag
+   * not written; the flag read as true when absent; the flag read on a record
+   * that is not a restore's.
+   */
+  @Test
+  public void testARestoreToItsOwnDriveKeepsItInItsRecordAndAnOlderOneReadsItAsAnotherDrive() {
+    storeWrites();
+    String ownDriveKey = recorder.record(ArrivalFailureRecord.restore(NODE_ID,
+                                                                      "collaboration",
+                                                                      "/Groups/spaces/sales",
+                                                                      null,
+                                                                      "landing1",
+                                                                      null,
+                                                                      RESTORER,
+                                                                      true));
+    String otherDriveKey = recorder.record(ArrivalFailureRecord.restore(NODE_ID,
+                                                                        "collaboration",
+                                                                        "/Groups/spaces/sales",
+                                                                        null,
+                                                                        "landing1",
+                                                                        null,
+                                                                        RESTORER));
+    stored.put("older:RESTORE:0000000000001-000000000001-u",
+               SettingValue.create("{\"failureCase\":\"RESTORE\",\"nodeId\":\"older\",\"workspace\":\"collaboration\","
+                   + "\"drive\":\"/Groups/spaces/sales\",\"destinationFolderId\":\"landing1\",\"accessList\":null,"
+                   + "\"before\":null,\"broughtBack\":null,\"keptAncestorId\":null,\"actorId\":\"mary\","
+                   + "\"sourceWorkspace\":\"collaboration\",\"sourcePath\":\"/Trash/doc\",\"readChecked\":null}"));
+    stored.put("other:ARRIVAL:0000000000001-000000000002-u",
+               SettingValue.create("{\"failureCase\":\"ARRIVAL\",\"nodeId\":\"other\",\"workspace\":\"collaboration\","
+                   + "\"drive\":\"/Groups/spaces/sales\",\"destinationFolderId\":\"folder1\",\"ownDrive\":true}"));
+
+    Map<String, ArrivalFailureRecord> records = recorder.getRecords();
+
+    assertTrue(records.get(ownDriveKey).returnsToItsDrive());
+    assertEquals(RESTORER, records.get(ownDriveKey).toOrigin());
+    assertFalse(records.get(otherDriveKey).returnsToItsDrive());
+    assertNull(records.get(otherDriveKey).ownDrive());
+    assertFalse(records.get("older:RESTORE:0000000000001-000000000001-u").returnsToItsDrive());
+    assertFalse(records.get("other:ARRIVAL:0000000000001-000000000002-u").returnsToItsDrive());
+    assertTrue(errors().isEmpty());
+  }
+
   @Test
   public void testAFailedWriteIsTriedOnceMoreWithTheSameKey() {
     doThrow(new IllegalStateException("UK_STG_SCOPE_01")).doNothing()
