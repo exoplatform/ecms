@@ -53,9 +53,8 @@ import org.exoplatform.social.core.space.model.Space;
  *          once that access is given back: a node a restore brings back, one
  *          whose restore the retry decides again, one the upgrade reads in the
  *          trash or the quarantine. That access is never written by the
- *          rules, nor read by a guarded write's comparison; only the Recycle
- *          Bin's restore gives it back, the trash's own restores never do
- *          (EXO-97850).
+ *          rules, nor read by a guarded write's comparison; the paths where it
+ *          is not given back are in {@link DocumentArrival}'s Javadoc.
  */
 public record NodeArrivalRequest(String workspace,
                                  String nodeId,
