@@ -29,10 +29,9 @@ public enum ArrivalFailureCase {
   ARRIVAL,
 
   /**
-   * A node a restore from the trash or the quarantine brought back did not
-   * have its creator's entry handled: a document of the space itself, any node
-   * brought back to the drive it was deleted from, or a node whose read failed
-   * before the restore could tell
+   * A node a restore from the trash or the quarantine brought back whose
+   * handling did not finish: its creator's entry not handled, or, for a node
+   * that arrives, the merge of its folder's entries not done
    */
   RESTORE,
 
