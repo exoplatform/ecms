@@ -19,6 +19,7 @@ import org.junit.Test;
 import org.mockito.MockedStatic;
 
 import org.exoplatform.services.attachments.model.ActivityFilesDownloadResource;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.wcm.core.NodeLocation;
 import org.exoplatform.services.wcm.core.NodetypeConstant;
 
@@ -26,11 +27,17 @@ import static org.mockito.Mockito.mockStatic;
 
 public class ActivityFilesDownloadTest {
 
+  /**
+   * The archive holds the files read at its fetch; a location the user no
+   * longer reads (nodeLocation4, read as null) is left out, as the POST leaves
+   * it out. Mutant: the location kept as a null node.
+   */
   @Test
   public void downloadMultipleJCRFiles() throws Exception {
     NodeLocation nodeLocation1 = new NodeLocation("repository", "collaboration", "/test1.txt");
     NodeLocation nodeLocation2 = new NodeLocation("repository", "collaboration", "/test2");
     NodeLocation nodeLocation3 = new NodeLocation("repository", "collaboration", "/test3.txt");
+    NodeLocation nodeLocation4 = new NodeLocation("repository", "collaboration", "/gone.txt");
 
     Node node1 = mock(Node.class);
     Node node2 = mock(Node.class);
@@ -71,7 +78,13 @@ public class ActivityFilesDownloadTest {
       when(node1.getName()).thenReturn("test1.txt");
       when(node3.getName()).thenReturn("test3.txt");
 
-      zis = new ActivityFilesDownloadResource(new NodeLocation[]{nodeLocation1, nodeLocation2, nodeLocation3}).getInputStream();
+      DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+      zis = new ActivityFilesDownloadResource(new NodeLocation[]{nodeLocation1, nodeLocation2, nodeLocation3, nodeLocation4}) {
+        @Override
+        protected DocumentSpaceGuard getDocumentSpaceGuard() {
+          return guard;
+        }
+      }.getInputStream();
     }
     assertNotNull("Returned input stream is null", zis);
     assertTrue("Empty input stream", zis.available() > 0);

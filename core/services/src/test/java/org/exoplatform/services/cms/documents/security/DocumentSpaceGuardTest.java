@@ -37,7 +37,11 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import javax.jcr.AccessDeniedException;
+import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.Property;
 import javax.jcr.RepositoryException;
@@ -763,6 +767,155 @@ public class DocumentSpaceGuardTest {
     when(session.getWorkspace()).thenReturn(workspace);
     when(node.getSession()).thenReturn(session);
     return node;
+  }
+
+  /**
+   * Under "Keep documents inside the space", a document of such a space is
+   * decided as its space, each space read once per decision map; a document of
+   * a space that does not keep them inside, or of no space, is not. Mutants:
+   * the map not consulted (settings read twice), the setting not read.
+   */
+  @Test
+  public void testTheKeptInsideSpaceOfADocumentIsReadOncePerSpace() throws Exception {
+    keepDocumentsInside(true);
+    Map<Long, Boolean> decided = new HashMap<>();
+
+    assertEquals(space, guard.getKeptInsideSpace(node(DOCUMENT_PATH), decided));
+    assertEquals(space, guard.getKeptInsideSpace(node("/Groups/spaces/marketing/Documents/b.png"), decided));
+    assertNull(guard.getKeptInsideSpace(node("/Users/m___/ma___/mar___/mary/Private/a.docx"), decided));
+    verify(spaceSecurityService, times(1)).getSettings(5L);
+
+    keepDocumentsInside(false);
+    assertNull(guard.getKeptInsideSpace(node(DOCUMENT_PATH), new HashMap<>()));
+  }
+
+  /**
+   * A shortcut whose target is gone is decided by its own path, as the legacy
+   * WebDAV decides it; any other node whose space cannot be read fails closed.
+   * Mutants: the gone target rethrown for a shortcut (a reading route answers
+   * an error for every broken shortcut), or swallowed for a version.
+   */
+  @Test
+  public void testAShortcutWhoseTargetIsGoneIsDecidedByItsOwnPath() throws Exception {
+    keepDocumentsInside(true);
+    ExtendedNode link = node(DOCUMENT_PATH);
+    when(linkManager.isLink(link)).thenReturn(true);
+    when(linkManager.getTarget(link, true)).thenThrow(new ItemNotFoundException("gone"));
+
+    assertEquals(space, guard.getKeptInsideSpace(link, new HashMap<>()));
+
+    ExtendedNode version = node("/jcr:system/jcr:versionStorage/x/1/jcr:frozenNode");
+    when(version.isNodeType("nt:frozenNode")).thenReturn(true);
+    Property frozenUuid = mock(Property.class);
+    when(frozenUuid.getString()).thenReturn("gone-id");
+    when(version.getProperty("jcr:frozenUuid")).thenReturn(frozenUuid);
+    ExtendedSession session = mock(ExtendedSession.class);
+    when(version.getSession()).thenReturn(session);
+    when(session.getNodeByIdentifier("gone-id")).thenThrow(new ItemNotFoundException("gone"));
+    assertThrows(ItemNotFoundException.class, () -> guard.getKeptInsideSpace(version, new HashMap<>()));
+  }
+
+  /**
+   * The download of a document of a space keeping its documents inside is
+   * refused with the download code, naming the document decided, a shortcut's
+   * target; nobody is exempt, the guard reading no user. Mutants: the code of
+   * another rule, the shortcut named instead of its target.
+   */
+  @Test
+  public void testTheDownloadOfADocumentOfASpaceKeepingItsDocumentsInsideIsRefused() throws Exception {
+    keepDocumentsInside(true);
+    ExtendedNode link = node("/Users/m___/ma___/mar___/mary/Private/Documents/a.docx");
+    ExtendedNode target = node(DOCUMENT_PATH);
+    when(target.getIdentifier()).thenReturn("target-id");
+    when(linkManager.isLink(link)).thenReturn(true);
+    when(linkManager.getTarget(link, true)).thenReturn(target);
+
+    DocumentKeptInsideRefusedException refusal =
+                                               assertThrows(DocumentKeptInsideRefusedException.class,
+                                                            () -> guard.checkCanDownload(link, DocumentSpaceGuard.DOWNLOAD_ACTION));
+    assertEquals(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD, refusal.getMessageCode());
+    assertEquals(5L, refusal.getSpaceId());
+    assertEquals("target-id", refusal.getDocumentId());
+    assertEquals("download", refusal.getAction());
+
+    guard.checkCanDownload(node("/Users/m___/ma___/mar___/mary/Private/b.docx"), DocumentSpaceGuard.DOWNLOAD_ACTION);
+    keepDocumentsInside(false);
+    guard.checkCanDownload(target, DocumentSpaceGuard.DOWNLOAD_ACTION);
+  }
+
+  /**
+   * A download control's display flag reads the space's cached display
+   * settings, never the committed row a refusal decides on (note 55892, TR-P1),
+   * each space once; a space whose display settings cannot be read flags its
+   * documents. Mutants: the committed row read, the failure not flagged.
+   */
+  @Test
+  public void testTheDisplayFlagReadsTheCachedDisplaySettings() throws Exception {
+    SpaceSecuritySettings shown = new SpaceSecuritySettings(false, true, true);
+    when(spaceSecurityService.getDisplaySettings(space)).thenReturn(shown);
+    when(spaceSecurityService.isDocumentsKeptInside(shown)).thenReturn(true);
+    Map<Long, Boolean> decided = new HashMap<>();
+
+    assertTrue(guard.isShownKeptInside(node(DOCUMENT_PATH), decided));
+    assertTrue(guard.isShownKeptInside(node("/Groups/spaces/marketing/Documents/b.png"), decided));
+    assertFalse(guard.isShownKeptInside(node("/Users/m___/ma___/mar___/mary/Private/a.docx"), decided));
+    verify(spaceSecurityService, times(1)).getDisplaySettings(space);
+    verify(spaceSecurityService, never()).getSettings(anyLong());
+
+    when(spaceSecurityService.getDisplaySettings(space)).thenThrow(new IllegalStateException("cache"));
+    assertTrue(guard.isShownKeptInside(node(DOCUMENT_PATH), new HashMap<>()));
+  }
+
+  /**
+   * A reading route serves a protected document by the type its content was
+   * stored with, whatever its case, never by its name: an image for the image
+   * routes, an image, a video or an audio file for the legacy WebDAV; a version
+   * by its own content; a folder or a content storing no type is no such file.
+   * Mutants: the case kept, the prefix list ignored, a frozen file not read as
+   * a file.
+   */
+  @Test
+  public void testAFileIsServedForReadingByItsStoredType() throws Exception {
+    assertTrue(DocumentSpaceGuard.isStoredAs(file("image/png"), DocumentSpaceGuard.IMAGE_TYPES));
+    assertTrue(DocumentSpaceGuard.isStoredAs(file(" IMAGE/PNG"), DocumentSpaceGuard.IMAGE_TYPES));
+    assertFalse(DocumentSpaceGuard.isStoredAs(file("video/mp4"), DocumentSpaceGuard.IMAGE_TYPES));
+    assertTrue(DocumentSpaceGuard.isStoredAs(file("video/mp4"), DocumentSpaceGuard.MEDIA_TYPES));
+    assertTrue(DocumentSpaceGuard.isStoredAs(file("audio/mpeg"), DocumentSpaceGuard.MEDIA_TYPES));
+    assertFalse(DocumentSpaceGuard.isStoredAs(file("application/pdf"), DocumentSpaceGuard.MEDIA_TYPES));
+    assertFalse(DocumentSpaceGuard.isStoredAs(file("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                                              DocumentSpaceGuard.MEDIA_TYPES));
+    assertFalse(DocumentSpaceGuard.isStoredAs(file(null), DocumentSpaceGuard.MEDIA_TYPES));
+    assertFalse(DocumentSpaceGuard.isStoredAs(node("/Groups/spaces/marketing/Documents/folder"), DocumentSpaceGuard.MEDIA_TYPES));
+
+    Node version = file("image/png");
+    when(version.isNodeType("nt:file")).thenReturn(false);
+    when(version.isNodeType("nt:frozenNode")).thenReturn(true);
+    Property frozenType = mock(Property.class);
+    when(frozenType.getString()).thenReturn("nt:file");
+    when(version.getProperty("jcr:frozenPrimaryType")).thenReturn(frozenType);
+    assertTrue(DocumentSpaceGuard.isStoredAs(version, DocumentSpaceGuard.IMAGE_TYPES));
+
+    Node content = file("image/png").getNode("jcr:content");
+    when(content.isNodeType("nt:resource")).thenReturn(true);
+    assertTrue(DocumentSpaceGuard.isStoredAs(content, DocumentSpaceGuard.IMAGE_TYPES));
+  }
+
+  /**
+   * An nt:file whose content stores the given type, none for null
+   */
+  private Node file(String mimeType) throws Exception {
+    Node file = mock(Node.class);
+    Node content = mock(Node.class);
+    lenient().when(file.isNodeType("nt:file")).thenReturn(true);
+    lenient().when(file.hasNode("jcr:content")).thenReturn(true);
+    lenient().when(file.getNode("jcr:content")).thenReturn(content);
+    lenient().when(content.hasProperty("jcr:mimeType")).thenReturn(mimeType != null);
+    if (mimeType != null) {
+      Property type = mock(Property.class);
+      lenient().when(type.getString()).thenReturn(mimeType);
+      lenient().when(content.getProperty("jcr:mimeType")).thenReturn(type);
+    }
+    return file;
   }
 
   private ExtendedNode node(String path) throws Exception {

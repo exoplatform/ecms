@@ -44,6 +44,7 @@ import org.mockito.MockedStatic;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
@@ -84,11 +85,18 @@ public class RESTImagesRendererServiceCacheControlTest {
 
   private MockedStatic<WCMCoreUtils> wcmCoreUtils;
 
+  private MockedStatic<DocumentSpaceGuard> documentSpaceGuard;
+
   private RESTImagesRendererService  service;
 
   @Before
   public void setUp() {
     wcmCoreUtils = mockStatic(WCMCoreUtils.class);
+    // No space keeps its documents inside here: the guard deciding it is a mock
+    DocumentSpaceGuard guard = mock(DocumentSpaceGuard.class);
+    documentSpaceGuard = mockStatic(DocumentSpaceGuard.class,
+                                    invocation -> "getInstance".equals(invocation.getMethod().getName()) ? guard
+                                                                                                         : invocation.callRealMethod());
     // no node of these tests is in the trash, whatever trash rule the connector applies
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(trashService);
     wcmCoreUtils.when(() -> WCMCoreUtils.getService(WCMService.class)).thenReturn(wcmService);
@@ -100,6 +108,7 @@ public class RESTImagesRendererServiceCacheControlTest {
 
   @After
   public void tearDown() {
+    documentSpaceGuard.close();
     wcmCoreUtils.close();
   }
 
