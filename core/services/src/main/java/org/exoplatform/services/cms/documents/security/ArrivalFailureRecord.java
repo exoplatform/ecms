@@ -70,12 +70,13 @@ import java.util.Map;
  *          ({@link ArrivalOrigin#linked}), the retry then merging whoever
  *          copied it; null for any other record, a record written without it
  *          included, read as false
- * @param ownDrive for a restore, true when the Recycle Bin named it as
- *          bringing the node back to the drive it was deleted from, which is no
- *          arrival: the retry applies 480367's rule to the node whatever its
- *          list, and merges no folder's entries; null for any other record, a
- *          restore the bin did not name so and a record written without it
- *          included, read as false
+ * @param ownDrive for a restore, true when it was named as bringing the node
+ *          back to the drive it was deleted from, by the Recycle Bin's restore
+ *          or a move back through its drive mark ({@link RecycleBinDriveMark}),
+ *          which is no arrival: the retry applies 480367's rule to the node
+ *          whatever its list, and merges no folder's entries; null for any
+ *          other record, a restore not named so and a record written without
+ *          it included, read as false
  */
 public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
                                    String nodeId,
@@ -138,7 +139,7 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
    * @param origin who restored the node and the path it came from in the trash
    *          or the quarantine, the node's own
    * @return the record of a restore from the trash or the quarantine that
-   *         the Recycle Bin did not name as back to the node's own drive, whose
+   *         was not named as back to the node's own drive, whose
    *         handling of the node failed
    */
   public static ArrivalFailureRecord restore(String nodeId,
@@ -163,8 +164,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
    *          subtree, null for none
    * @param origin who restored the node and the path it came from in the trash
    *          or the quarantine, the node's own
-   * @param ownDrive whether the Recycle Bin named the restore as bringing the
-   *          node back to the drive it was deleted from
+   * @param ownDrive whether the restore was named as bringing the node back to
+   *          the drive it was deleted from
    * @return the record of a restore from the trash or the quarantine whose
    *         handling of the node failed
    */
@@ -231,8 +232,8 @@ public record ArrivalFailureRecord(ArrivalFailureCase failureCase,
   }
 
   /**
-   * @return true for a restore's record the Recycle Bin named as bringing the
-   *         node back to the drive it was deleted from, which the retry
+   * @return true for a restore's record named as bringing the node back to
+   *         the drive it was deleted from, which the retry
    *         handles by 480367's rule alone
    */
   public boolean returnsToItsDrive() {
