@@ -58,7 +58,8 @@ public interface RecycleBinDriveMark {
   void moveBack(Session session, String sourcePath, String restorePath) throws RepositoryException;
 
   /**
-   * Takes the mark off a node put back. The change is pending in the node's
+   * Takes the mark off a node put back, once {@link #moveBack} has moved it,
+   * since its test reads the mark. The change is pending in the node's
    * session.
    *
    * @param node the node put back
