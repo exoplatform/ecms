@@ -272,6 +272,47 @@ public class TestTrashService extends BaseWCMTestCase {
   }
 
   /**
+   * A node cloned back to a folder that took a node of its name meanwhile lands
+   * beside it as the next same-name sibling: the access it kept is given back to
+   * the clone, not to the node already there. Mutant: the id read at the restore
+   * path (the node already there; the clone keeps its access withdrawn).
+   */
+  public void testANodeClonedBackBesideANodeOfItsNameIsGivenTheAccessItKept() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Session session2 = sessionProvider.getSession(DMSSYSTEM_WS, repository);
+    Node testNode = session2.getRootNode().addNode("TestNode");
+    Node folder = testNode.addNode("folder");
+    folder.addMixin("exo:privilegeable");
+    ((ExtendedNode) folder).setPermissions(Map.of("*:/platform/administrators", PermissionType.ALL));
+    session2.save();
+    trashService.moveToTrash(folder, sessionProvider, 0);
+    session2.save();
+    testNode.addNode("folder");
+    session2.save();
+    session.refresh(false);
+    Node trashed = trashNode.getNode("folder");
+    trashService.keepReadAccess(trashed, "any");
+    session.save();
+
+    trashService.restoreFromTrash(trashed.getPath(), sessionProvider);
+
+    Session saved = repository.getSystemSession(DMSSYSTEM_WS);
+    try {
+      Node clone = (Node) saved.getItem("/TestNode/folder[2]");
+      assertTrue(clone.isNodeType("exo:privilegeable"));
+      assertTrue(reads(clone, "any"));
+      assertFalse(clone.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+    trashNode.remove();
+    session.save();
+    session2.refresh(false);
+    session2.getRootNode().getNode("TestNode").remove();
+    session2.save();
+  }
+
+  /**
    * The trash's own restore gives back the all-users read access the document
    * kept in the trash, as the Recycle Bin's restore does (481664). Mutant: the
    * restore not giving it back (everyone's read stays withdrawn).
