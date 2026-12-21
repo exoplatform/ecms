@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -21,6 +22,8 @@ import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import javax.jcr.Value;
+
+import org.mockito.InOrder;
 
 import org.exoplatform.container.configuration.ConfigurationManager;
 import org.exoplatform.container.xml.ComponentPlugin;
@@ -190,8 +193,10 @@ public class TestTrashService extends BaseWCMTestCase {
   /**
    * A node of the trash workspace goes back through the Recycle Bin's drive
    * mark when one is registered, which tells the move listener whether the
-   * node is back in the drive it was deleted from; with none, the plain move
-   * of {@link #testRestoreFromTrashSameWorkspace()}.
+   * node is back in the drive it was deleted from, then loses the mark once
+   * it is back; with none, the plain move of
+   * {@link #testRestoreFromTrashSameWorkspace()}. Mutants: the plain move with
+   * a mark registered; the mark left on.
    */
   public void testARestoreMovesTheNodeBackThroughTheDriveMarkWhenOneIsRegistered() throws Exception {
     Node trashNode = addNewNode("Trash");
@@ -214,7 +219,10 @@ public class TestTrashService extends BaseWCMTestCase {
       container.unregisterComponent(RecycleBinDriveMark.class);
     }
 
-    verify(driveMark).moveBack(any(Session.class), eq(trashedPath), eq(testNode.getPath() + "/node0"));
+    String restoredPath = testNode.getPath() + "/node0";
+    InOrder inOrder = inOrder(driveMark);
+    inOrder.verify(driveMark).moveBack(any(Session.class), eq(trashedPath), eq(restoredPath));
+    inOrder.verify(driveMark).unmark(argThat(node -> pathOf(node).equals(restoredPath)));
     session.refresh(false);
     assertTrue(testNode.hasNode("node0"));
     assertFalse(trashNode.hasNode("node0"));
@@ -1141,6 +1149,14 @@ public class TestTrashService extends BaseWCMTestCase {
     Node node = session.getRootNode().addNode(path);
     session.save();
     return node;
+  }
+
+  private static String pathOf(Node node) {
+    try {
+      return node.getPath();
+    } catch (RepositoryException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
 }

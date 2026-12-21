@@ -233,7 +233,10 @@ public class TrashServiceImpl implements TrashService {
       if (driveMark == null) {
         trashNodeSession.getWorkspace().move(trashNodePath, restorePath);
       } else {
+        String nodeId = ((ExtendedNode) trashNode).getIdentifier();
         driveMark.moveBack(trashNodeSession, trashNodePath, restorePath);
+        // Taken off once the node is back, since the move's test reads it.
+        driveMark.unmark(((ExtendedSession) restoreSession).getNodeByIdentifier(nodeId));
       }
     } else {
       //clone node
