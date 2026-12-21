@@ -78,9 +78,12 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * restored the node, the retry of a failure and the upgrade step call; an
  * arrival step that names no origin merges nothing. Such a request may count,
  * in the creator's verdict and in the read at an arrival step's origin, the
- * access the node keeps for its restore from a Recycle Bin, which the restore
- * gives back once the rules have run: the node is decided on the list it then
- * holds, and that access is never written here.
+ * access the node keeps for its restore from a Recycle Bin, which the Recycle
+ * Bin's restore gives back once the rules have run: the node is decided on the
+ * list it then holds, and that access is never written here. It is not given
+ * back when its give-back fails or the share service cannot make a space
+ * share, nor by any other way out of the trash, the trash's own restores
+ * included (EXO-97850): such a node is decided on access it does not get.
  */
 public class DocumentArrival {
 
@@ -256,7 +259,8 @@ public class DocumentArrival {
    * node at its turn ({@link #getAccessKeptForRestore}), the creator's verdict
    * reads the list plus that access, and an arrival step's origin reads the
    * node through it too: the node is decided on the list it holds once the
-   * restore gives that access back, after the rules. That access is never
+   * Recycle Bin's restore gives that access back, after the rules, but on the
+   * paths this class's Javadoc names. That access is never
    * written here: the rules still transform the list itself, and a guarded
    * write still compares the list itself. The
    * rules apply in order, from the starting list or the node's current list;
@@ -379,8 +383,9 @@ public class DocumentArrival {
 
   /**
    * Reads the access a node keeps for its restore from a Recycle Bin, as
-   * {@link TrashService#giveKeptAccess} gives it back once the restore's
-   * arrival has run: a read for each identity it keeps (the all-users access
+   * {@link TrashService#giveKeptAccess} gives it back once the Recycle Bin's
+   * restore has run its arrival, but on the paths this class's Javadoc names:
+   * a read for each identity it keeps (the all-users access
    * the bin took off its list among them), and a read for the entry of every
    * membership of each space's group it keeps a share with, the entry a
    * space's share writes.
