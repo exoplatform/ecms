@@ -228,12 +228,12 @@ public class TrashServiceImpl implements TrashService {
     ManageableRepository manageableRepository = repositoryService.getCurrentRepository();
     Session restoreSession = sessionProvider.getSession(restoreWorkspace,  manageableRepository);
 
+    String nodeId = ((ExtendedNode) trashNode).getIdentifier();
     if (restoreWorkspace.equals(trashWorkspace)) {
       RecycleBinDriveMark driveMark = getDriveMark();
       if (driveMark == null) {
         trashNodeSession.getWorkspace().move(trashNodePath, restorePath);
       } else {
-        String nodeId = ((ExtendedNode) trashNode).getIdentifier();
         driveMark.moveBack(trashNodeSession, trashNodePath, restorePath);
         // Taken off once the node is back, since the move's test reads it.
         driveMark.unmark(((ExtendedSession) restoreSession).getNodeByIdentifier(nodeId));
@@ -242,6 +242,8 @@ public class TrashServiceImpl implements TrashService {
       //clone node
       restoreSession.getWorkspace().clone(
           trashWorkspace, trashNodePath, restorePath, true);
+      // A node that is not referenceable has another id in the clone.
+      nodeId = ((ExtendedNode) restoreSession.getItem(restorePath)).getIdentifier();
       trashNodeSession.getItem(trashNodePath).remove();
     }
 
@@ -249,6 +251,8 @@ public class TrashServiceImpl implements TrashService {
 
     trashNodeSession.save();
     restoreSession.save();
+    // The access the trash kept aside comes back, as the Recycle Bin's restore gives it (481664).
+    giveKeptAccess(restoreWorkspace, nodeId);
   }
 
 

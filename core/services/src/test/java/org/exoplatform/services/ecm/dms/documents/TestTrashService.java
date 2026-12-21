@@ -232,6 +232,77 @@ public class TestTrashService extends BaseWCMTestCase {
   }
 
   /**
+   * A node that is not referenceable, cloned back to another workspace than
+   * the trash's, has another id there: the trash's restore still gives it
+   * back the access it kept, read on the clone (481664). Mutant: the id read
+   * before the clone (nothing given back).
+   */
+  public void testANodeClonedBackToAnotherWorkspaceIsGivenTheAccessItKept() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Session session2 = sessionProvider.getSession(DMSSYSTEM_WS, repository);
+    Node testNode = session2.getRootNode().addNode("TestNode");
+    Node folder = testNode.addNode("folder");
+    folder.addMixin("exo:privilegeable");
+    ((ExtendedNode) folder).setPermissions(Map.of("*:/platform/administrators", PermissionType.ALL));
+    session2.save();
+    trashService.moveToTrash(folder, sessionProvider, 0);
+    // The move to a trash of another workspace removes the node in its own session.
+    session2.save();
+    session.refresh(false);
+    Node trashed = trashNode.getNode("folder");
+    assertFalse(trashed.isNodeType(MIX_REFERENCEABLE));
+    trashService.keepReadAccess(trashed, "any");
+    session.save();
+
+    trashService.restoreFromTrash(trashed.getPath(), sessionProvider);
+
+    Session saved = repository.getSystemSession(DMSSYSTEM_WS);
+    try {
+      Node restored = (Node) saved.getItem("/TestNode/folder");
+      assertTrue(reads(restored, "any"));
+      assertFalse(restored.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+    trashNode.remove();
+    session.save();
+    session2.refresh(false);
+    session2.getRootNode().getNode("TestNode").remove();
+    session2.save();
+  }
+
+  /**
+   * The trash's own restore gives back the all-users read access the document
+   * kept in the trash, as the Recycle Bin's restore does (481664). Mutant: the
+   * restore not giving it back (everyone's read stays withdrawn).
+   */
+  public void testTheTrashsOwnRestoreGivesBackTheAccessTheDocumentKept() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    trashService.moveToTrash(document, sessionProvider, 0);
+    session.refresh(false);
+    Node trashed = trashNode.getNode("document");
+    trashService.keepReadAccess(trashed, "any");
+    session.save();
+    assertFalse(reads(trashed, "any"));
+
+    trashService.restoreFromTrash(trashed.getPath(), sessionProvider);
+
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node restored = (Node) saved.getItem(testNode.getPath() + "/document");
+      assertTrue(reads(restored, "any"));
+      assertFalse(restored.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+    trashNode.remove();
+    testNode.remove();
+    session.save();
+  }
+
+  /**
    * test method restoreFromTrash when node workspace and trash workspace are different
    * input:     /TrashNode/node0
    *         /TrashNode/node1
