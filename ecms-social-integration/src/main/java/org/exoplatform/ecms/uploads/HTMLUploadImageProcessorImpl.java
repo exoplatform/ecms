@@ -2,6 +2,9 @@ package org.exoplatform.ecms.uploads;
 
 import java.io.*;
 import java.net.URLConnection;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -16,6 +19,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.container.PortalContainer;
 import org.exoplatform.ecm.utils.text.Text;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -33,6 +37,7 @@ import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.wcm.core.WCMService;
 import org.exoplatform.services.wcm.utils.IdentitySessionProvider;
 import org.exoplatform.social.common.service.HTMLUploadImageProcessor;
+import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.upload.UploadResource;
 import org.exoplatform.upload.UploadService;
 
@@ -61,6 +66,12 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
   private static final String          IMAGE_URL_REPLACEMENT_PREFIX = "//-";
 
   private static final String          IMAGE_URL_REPLACEMENT_SUFFIX = "-//";
+
+  private static final String          NOTES_EXPORT_CHANNEL         = "notesExport";
+
+  private static final int             MAX_FILE_NAME_BYTES          = 255;
+
+  private static final int             MAX_EXTENSION_LENGTH         = 10;
 
   private final PortalContainer        portalContainer;
 
@@ -532,8 +543,13 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
    * content with files name. Each file is read in a session of the exporter,
    * the identity of the current thread, or the anonymous one when the thread
    * has none: an image the exporter cannot read is left out, and its address
-   * stays as it is in the returned content.
-   * 
+   * stays as it is in the returned content. So is an image of a space that
+   * keeps its documents inside, whose refusal is logged with the channel
+   * {@value #NOTES_EXPORT_CHANNEL}, and an image whose space cannot be read.
+   * Each image is written to the temporary folder, shared by every export,
+   * under a name of its own, {@code <random UUID>_<node name>}, created for
+   * this call only; when the call fails, the files it wrote are deleted.
+   *
    * @param content_ The HTML content
    * @return The updated HTML content with the images names
    */
@@ -541,10 +557,15 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
   @Override
   public String processImagesForExport(String content_) throws IllegalArgumentException {
     SessionProvider sessionProvider = null;
+    List<Path> writtenFiles = new ArrayList<>();
+    boolean completed = false;
     try {
       Map<String, String> urlToReplaces = new HashMap<>();
       String content = content_;
-      sessionProvider = new IdentitySessionProvider(repositoryService, getExporterIdentity());
+      Identity exporter = getExporterIdentity();
+      sessionProvider = new IdentitySessionProvider(repositoryService, exporter);
+      DocumentSpaceGuard guard = getDocumentSpaceGuard();
+      Map<Long, Boolean> decidedSpaces = new HashMap<>();
       String restUploadUrl = "/" + portalContainer.getName() + "/" + portalContainer.getRestContextName() + "/images/"
           + getRepositoryName() + "/";
       while (content.contains(restUploadUrl)) {
@@ -555,17 +576,10 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
         String urlToReplace = restUploadUrl + workspace + "/" + nodeIdentifier;
         try {
           Node dataNode = wcmService.getReferencedContent(sessionProvider, workspace, nodeIdentifier);
-          if(dataNode!=null){
-            String fileName = dataNode.getName();
-            Node jcrContentNode = dataNode.getNode("jcr:content");
-            InputStream jcrData = jcrContentNode.getProperty("jcr:data").getStream();
-            File tempFile = new File(System.getProperty("java.io.tmpdir") + File.separator + fileName);
-            try (OutputStream outputStream = new FileOutputStream(tempFile)) {
-              IOUtils.copy(jcrData, outputStream);
-            } catch (Exception e) {
-              throw new IllegalArgumentException("Cannot create the image", e);
-            }
-            urlToReplaces.put(urlToReplace, IMAGE_URL_REPLACEMENT_PREFIX + tempFile.getName() + IMAGE_URL_REPLACEMENT_SUFFIX);
+          if (dataNode != null && canExport(guard, dataNode, decidedSpaces, exporter.getUserId())) {
+            Path tempFile = writeTempFile(dataNode, writtenFiles);
+            urlToReplaces.put(urlToReplace,
+                              IMAGE_URL_REPLACEMENT_PREFIX + tempFile.getFileName() + IMAGE_URL_REPLACEMENT_SUFFIX);
           }
         } catch (AccessDeniedException e) {
           LOG.debug("The exporter cannot read the node {} of workspace {}: its address is left as it is", nodeIdentifier, workspace);
@@ -580,14 +594,82 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
       if (!urlToReplaces.isEmpty()) {
         content_ = replaceUrl(content_, urlToReplaces);
       }
+      completed = true;
     } catch (Exception e) {
       throw new IllegalArgumentException("Cannot process the content", e);
     } finally {
+      // however the call fails, an error included, the files it wrote are its caller's only once it returns
+      if (!completed) {
+        deleteFiles(writtenFiles);
+      }
       if (sessionProvider != null) {
         sessionProvider.close();
       }
     }
     return content_;
+  }
+
+  /**
+   * @return the guard reading which space a document belongs to
+   */
+  protected DocumentSpaceGuard getDocumentSpaceGuard() {
+    return DocumentSpaceGuard.getInstance();
+  }
+
+  /**
+   * Decides whether an image the exporter reads may leave in the export's
+   * archive: not while its space keeps its documents inside, whoever the
+   * exporter is, nor when its space cannot be read.
+   */
+  private boolean canExport(DocumentSpaceGuard guard, Node node, Map<Long, Boolean> decidedSpaces, String exporter) {
+    try {
+      Space space = guard.getKeptInsideSpace(node, decidedSpaces);
+      if (space == null) {
+        return true;
+      }
+      guard.newDownloadRefusal(space, node, DocumentSpaceGuard.DOWNLOAD_ACTION).audit(exporter, NOTES_EXPORT_CHANNEL);
+      return false;
+    } catch (RepositoryException e) {
+      LOG.warn("Whether the space of an exported image keeps its documents inside could not be read: the image is left out");
+      LOG.debug("The space of an exported image could not be read", e);
+      return false;
+    }
+  }
+
+  private Path writeTempFile(Node dataNode, List<Path> writtenFiles) throws RepositoryException, IOException {
+    try (InputStream data = dataNode.getNode("jcr:content").getProperty("jcr:data").getStream()) {
+      Path tempFile = Files.createFile(Path.of(System.getProperty("java.io.tmpdir"), getTempFileName(dataNode.getName())));
+      writtenFiles.add(tempFile);
+      try (OutputStream outputStream = Files.newOutputStream(tempFile)) {
+        IOUtils.copy(data, outputStream);
+      }
+      return tempFile;
+    }
+  }
+
+  /**
+   * A name drawn for this file, keeping its node name, which an imported note
+   * gives its image, when the whole name fits a file name; only its extension
+   * otherwise.
+   */
+  private static String getTempFileName(String nodeName) {
+    String fileName = UUID.randomUUID() + "_" + nodeName;
+    if (fileName.getBytes(StandardCharsets.UTF_8).length <= MAX_FILE_NAME_BYTES) {
+      return fileName;
+    }
+    String extension = StringUtils.substringAfterLast(nodeName, ".");
+    return UUID.randomUUID()
+        + (StringUtils.isAlphanumeric(extension) && extension.length() <= MAX_EXTENSION_LENGTH ? "." + extension : "");
+  }
+
+  private static void deleteFiles(List<Path> files) {
+    for (Path file : files) {
+      try {
+        Files.deleteIfExists(file);
+      } catch (IOException e) {
+        LOG.warn("Cannot delete an image file of a failed export", e);
+      }
+    }
   }
 
   private Identity getExporterIdentity() {
