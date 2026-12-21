@@ -128,6 +128,8 @@ public class TestTrashService extends BaseWCMTestCase {
     Node node1 = testNode.addNode("node1");
     node0.addMixin(MIX_REFERENCEABLE);
     node1.addMixin(MIX_REFERENCEABLE);
+    // The clone into the trash's workspace reads the saved nodes.
+    session2.save();
 
     trashService.moveToTrash(node0, sessionProvider, 0);
     trashService.moveToTrash(node1, sessionProvider, 0);
@@ -139,7 +141,7 @@ public class TestTrashService extends BaseWCMTestCase {
     testNode.remove();
     tagsNode.remove();
     session.save();
-    session.save();
+    session2.save();
   }
 
   /**
@@ -280,7 +282,7 @@ public class TestTrashService extends BaseWCMTestCase {
   public void testANodeClonedBackBesideANodeOfItsNameIsGivenTheAccessItKept() throws Exception {
     Node trashNode = addNewNode("Trash");
     Session session2 = sessionProvider.getSession(DMSSYSTEM_WS, repository);
-    Node testNode = session2.getRootNode().addNode("TestNode");
+    Node testNode = session2.getRootNode().addNode("SameNameFolder");
     Node folder = testNode.addNode("folder");
     folder.addMixin("exo:privilegeable");
     ((ExtendedNode) folder).setPermissions(Map.of("*:/platform/administrators", PermissionType.ALL));
@@ -298,7 +300,7 @@ public class TestTrashService extends BaseWCMTestCase {
 
     Session saved = repository.getSystemSession(DMSSYSTEM_WS);
     try {
-      Node clone = (Node) saved.getItem("/TestNode/folder[2]");
+      Node clone = (Node) saved.getItem("/SameNameFolder/folder[2]");
       assertTrue(clone.isNodeType("exo:privilegeable"));
       assertTrue(reads(clone, "any"));
       assertFalse(clone.isNodeType(TrashService.EXO_RESTORE_ACCESS));
@@ -308,7 +310,7 @@ public class TestTrashService extends BaseWCMTestCase {
     trashNode.remove();
     session.save();
     session2.refresh(false);
-    session2.getRootNode().getNode("TestNode").remove();
+    session2.getRootNode().getNode("SameNameFolder").remove();
     session2.save();
   }
 
@@ -399,7 +401,7 @@ public class TestTrashService extends BaseWCMTestCase {
     trashNode.remove();
     testNode.remove();
     session.save();
-    session.save();
+    session2.save();
   }
 
   /**
