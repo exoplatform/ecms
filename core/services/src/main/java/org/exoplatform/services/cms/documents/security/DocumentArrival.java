@@ -79,11 +79,11 @@ import io.meeds.social.space.security.SpaceSecurityAudit;
  * arrival step that names no origin merges nothing. Such a request may count,
  * in the creator's verdict and in the read at an arrival step's origin, the
  * access the node keeps for its restore from a Recycle Bin, which the Recycle
- * Bin's restore gives back once the rules have run: the node is decided on the
- * list it then holds, and that access is never written here. It is not given
- * back when its give-back fails or the share service cannot make a space
- * share, nor by any other way out of the trash, the trash's own restores
- * included (EXO-97850): such a node is decided on access it does not get.
+ * Bin's restore and the trash's own restores give back once the rules have
+ * run (481664): the node is decided on the list it then holds, and that access
+ * is never written here. It is not given back when its give-back fails or the
+ * share service cannot make a space share, nor by any other way out of the
+ * trash: such a node is decided on access it does not get.
  */
 public class DocumentArrival {
 
