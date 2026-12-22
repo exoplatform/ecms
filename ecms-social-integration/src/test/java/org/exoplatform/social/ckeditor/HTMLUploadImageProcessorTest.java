@@ -28,6 +28,7 @@ import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.mockito.stubbing.Answer;
 
 import io.meeds.social.space.security.SpaceSecurityAudit;
 
@@ -52,6 +53,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -437,7 +440,8 @@ public class HTMLUploadImageProcessorTest {
     when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("aaa111"))).thenReturn(image);
     Space space = new Space();
     space.setId(7L);
-    when(guard.getKeptInsideSpace(same(image), anyMap())).thenReturn(space, (Space) null);
+    AtomicBoolean keptInside = new AtomicBoolean(true);
+    when(guard.getKeptInsideSpace(same(image), anyMap())).thenAnswer(decideThroughTheMap(space, keptInside, new AtomicInteger()));
     when(guard.newDownloadRefusal(space, image, DocumentSpaceGuard.DOWNLOAD_ACTION))
         .thenReturn(new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD,
                                                            7L,
@@ -451,6 +455,7 @@ public class HTMLUploadImageProcessorTest {
     try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
          MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
       whileKeptInside = imageProcessor.processImagesForExport(content);
+      keptInside.set(false);
       onceTurnedOff = imageProcessor.processImagesForExport(content);
 
       // Then
@@ -459,6 +464,45 @@ public class HTMLUploadImageProcessorTest {
     assertEquals(content, whileKeptInside);
     assertTrue(onceTurnedOff, onceTurnedOff.matches("<p><img src=\"//-" + DRAWN_NAME + "_image\\.png-//\" /></p>"));
     assertEquals("image data", Files.readString(exportedFile(onceTurnedOff, 0)));
+  }
+
+  /**
+   * The images of one space are decided by one read of its setting per call,
+   * and no call reuses the decision of an earlier one. Mutants: a decision map
+   * per image (two reads in one call), a map kept by the processor across calls
+   * (no read in the second call).
+   */
+  @Test
+  public void shouldDecideASpaceOncePerCallForAllItsImages() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
+    String content = "<p><img src=\"/portal/rest/images/repository/collaboration/aaa111\" /> and <img src=\"/portal/rest/images/repository/collaboration/bbb222\" /></p>";
+    stubExportContext();
+    Node first = imageNode("first.png", "first data");
+    Node second = imageNode("second.png", "second data");
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("aaa111"))).thenReturn(first);
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("bbb222"))).thenReturn(second);
+    Space space = new Space();
+    space.setId(7L);
+    AtomicInteger settingReads = new AtomicInteger();
+    when(guard.getKeptInsideSpace(any(Node.class), anyMap())).thenAnswer(decideThroughTheMap(space, new AtomicBoolean(false), settingReads));
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String firstExport;
+    String secondExport;
+    int readsByTheFirstCall;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class)) {
+      firstExport = imageProcessor.processImagesForExport(content);
+      readsByTheFirstCall = settingReads.get();
+      secondExport = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals(1, readsByTheFirstCall);
+    assertEquals(2, settingReads.get());
+    assertEquals(2, exportedFileNames(firstExport).size());
+    assertEquals(2, exportedFileNames(secondExport).size());
   }
 
   @Test
@@ -643,6 +687,25 @@ public class HTMLUploadImageProcessorTest {
     try (Stream<Path> files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
       return files.filter(file -> file.getFileName().toString().endsWith("_" + nodeName)).toList();
     }
+  }
+
+  /**
+   * Decides a node's space through the map the processor passes, as the guard
+   * does: a space already in the map is not read again.
+   *
+   * @param space the space of every node
+   * @param keptInside whether the space keeps its documents inside when read
+   * @param settingReads counts the reads of the space's setting
+   */
+  private static Answer<Space> decideThroughTheMap(Space space, AtomicBoolean keptInside, AtomicInteger settingReads) {
+    return invocation -> {
+      Map<Long, Boolean> decided = invocation.getArgument(1);
+      boolean kept = decided.computeIfAbsent(space.getSpaceId(), spaceId -> {
+        settingReads.incrementAndGet();
+        return keptInside.get();
+      });
+      return kept ? space : null;
+    };
   }
 
   private void stubExportContext() throws Exception {
