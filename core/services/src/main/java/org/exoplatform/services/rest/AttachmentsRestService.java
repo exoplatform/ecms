@@ -36,6 +36,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 import org.apache.commons.lang3.StringUtils;
 
@@ -86,7 +87,7 @@ public class AttachmentsRestService implements ResourceContainer {
   @ApiResponses(value = { 
           @ApiResponse(responseCode = "204", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
-          @ApiResponse(responseCode = "403", description = "Forbidden operation"),
+          @ApiResponse(responseCode = "403", description = "Forbidden operation; refused by the space settings, the body is the refusal's message code"),
           @ApiResponse(responseCode = "404", description = "Attachment not found"),
           @ApiResponse(responseCode = "500", description = "Internal server error") })
   public Response linkAttachmentToEntity(@Parameter(description = "entity technical identifier", required = true) @PathParam("entityId") long entityId,
@@ -109,6 +110,8 @@ public class AttachmentsRestService implements ResourceContainer {
     Attachment attachment = new Attachment();
     try {
       attachment = attachmentService.linkAttachmentToEntity(userIdentityId, entityId, entityType, attachmentId);
+    } catch (ActivityAttachmentRefusedException e) {
+      return refuseAttachment(e);
     } catch (IllegalAccessException e) {
       return Response.status(Response.Status.FORBIDDEN).entity(e.getMessage()).build();
     } catch (ObjectNotFoundException e) {
@@ -128,7 +131,7 @@ public class AttachmentsRestService implements ResourceContainer {
   @ApiResponses(value = { 
           @ApiResponse(responseCode = "204", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),
-          @ApiResponse(responseCode = "403", description = "Operation not allowed"),
+          @ApiResponse(responseCode = "403", description = "Operation not allowed; refused by the space settings, the body is the refusal's message code, and nothing changed"),
           @ApiResponse(responseCode = "404", description = "Attachment not found"),
           @ApiResponse(responseCode = "500", description = "Internal server error") })
   public Response updateAttachmentsLinkedToContext(@Parameter(description = "entity technical identifier", required = true) @PathParam("entityId") long entityId,
@@ -145,6 +148,8 @@ public class AttachmentsRestService implements ResourceContainer {
     long userIdentityId = getCurrentUserIdentityId();
     try {
       attachmentService.updateEntityAttachments(userIdentityId, entityId, entityType, attachmentIds);
+    } catch (ActivityAttachmentRefusedException e) {
+      return refuseAttachment(e);
     } catch (IllegalAccessException e) {
       return Response.status(Response.Status.FORBIDDEN).entity(e.getMessage()).build();
     } catch (ObjectNotFoundException e) {
@@ -521,6 +526,15 @@ public class AttachmentsRestService implements ResourceContainer {
     dresource.setDownloadName(fileName);
     String downloadResource = downloadService.addDownloadResource(dresource);
     return downloadService.getDownloadLink(downloadResource);
+  }
+
+  /**
+   * Answers an attachment refused by the space settings with its message code,
+   * which the attachments drawer shows as a label, and records the refusal
+   */
+  private Response refuseAttachment(ActivityAttachmentRefusedException refusal) {
+    refusal.audit(getCurrentUserIdentity().getUserId(), REST_CHANNEL);
+    return Response.status(Response.Status.FORBIDDEN).entity(refusal.getMessageCode()).build();
   }
 
 }

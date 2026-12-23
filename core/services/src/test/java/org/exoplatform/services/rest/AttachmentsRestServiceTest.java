@@ -23,6 +23,7 @@ import java.util.List;
 import javax.ws.rs.core.Response;
 
 import io.meeds.social.space.security.SpaceSecurityAudit;
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 import static org.junit.Assert.*;
@@ -33,6 +34,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -211,5 +213,37 @@ public class AttachmentsRestServiceTest {
 
     doThrow(new ObjectNotFoundException("missing")).when(attachmentService).linkAttachmentToEntity(5L, 1L, "task", "1");
     assertEquals(404, service.linkAttachmentToEntity(1L, "task", "1").getStatus());
+  }
+
+  /**
+   * A link or an update refused by "Keep documents inside the space" (eXip
+   * 7.3.0.51, D-19) answers 403 with its code, ahead of the catch-all, and is
+   * logged with the REST channel. Mutants: either catch removed (500), the
+   * audit dropped.
+   */
+  @Test
+  public void attachmentRefusedByTheSpaceSettingsAnswersItsCode() throws Exception {
+    AttachmentsRestService service = spy(attachmentsRestService);
+    doReturn(5L).when(service).getCurrentUserIdentityId();
+    org.exoplatform.services.security.Identity user = new org.exoplatform.services.security.Identity("mary");
+    doReturn(user).when(service).getCurrentUserIdentity();
+    ActivityAttachmentRefusedException refusal =
+                                               new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
+                                                                                      7L,
+                                                                                      "doc1",
+                                                                                      ActivityAttachmentRefusedException.ATTACH_ACTION);
+    doThrow(refusal).when(attachmentService).linkAttachmentToEntity(5L, 1L, "task", "doc1");
+    doThrow(refusal).when(attachmentService).updateEntityAttachments(5L, 1L, "task", List.of("doc1"));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      Response linkResponse = service.linkAttachmentToEntity(1L, "task", "doc1");
+      Response updateResponse = service.updateAttachmentsLinkedToContext(1L, "task", List.of("doc1"));
+
+      assertEquals(403, linkResponse.getStatus());
+      assertEquals(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH, linkResponse.getEntity());
+      assertEquals(403, updateResponse.getStatus());
+      assertEquals(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH, updateResponse.getEntity());
+      audit.verify(() -> SpaceSecurityAudit.actionRefused(7L, "doc1", "attach", "mary", "REST"), times(2));
+    }
   }
 }

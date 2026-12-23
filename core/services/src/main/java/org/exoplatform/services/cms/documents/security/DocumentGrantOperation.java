@@ -19,6 +19,8 @@ package org.exoplatform.services.cms.documents.security;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
@@ -33,13 +35,18 @@ import org.exoplatform.social.core.space.model.Space;
 import io.meeds.social.space.security.SpaceSecurityAudit;
 import io.meeds.social.space.security.model.SpaceSecuritySettings;
 import io.meeds.social.space.security.service.SpaceSecurityService;
+import io.meeds.social.space.security.util.SpaceAccessClassifier;
 
 /**
  * One operation's decisions on the grants the platform writes on a user's
  * behalf: an activity shared or posted in another space, a news published, a
  * document attached to a task. Each space's settings, and whether the actor
  * may manage its documents' access, are read once for the operation, from the
- * committed rows. A grant whose decision cannot be read is skipped.
+ * committed rows. "Limit Access Management" refuses every grant of an actor who
+ * may not manage the documents' access; "Keep documents inside the space"
+ * refuses, whoever the actor, a grant to a target outside the document's
+ * space, as {@link SpaceAccessClassifier} tells it from the committed members.
+ * A grant whose decision cannot be read is skipped.
  */
 public class DocumentGrantOperation {
 
@@ -65,7 +72,7 @@ public class DocumentGrantOperation {
 
   private final String                 source;
 
-  private final Map<Long, Boolean>     grantAllowedBySpace   = new HashMap<>();
+  private final Map<Long, Predicate<String>> grantRuleBySpace = new HashMap<>();
 
   DocumentGrantOperation(DocumentSpaceGuard guard, SpaceSecurityService spaceSecurityService, String actor, String source) {
     this.guard = guard;
@@ -93,7 +100,7 @@ public class DocumentGrantOperation {
     if (space == null) {
       return true;
     }
-    boolean allowed = grantAllowedBySpace.computeIfAbsent(space.getSpaceId(), spaceId -> isGrantAllowed(space));
+    boolean allowed = grantRuleBySpace.computeIfAbsent(space.getSpaceId(), spaceId -> getGrantRule(space, document)).test(target);
     if (!allowed) {
       SpaceSecurityAudit.grantSkipped(space.getSpaceId(), documentId, target, source);
     }
@@ -122,16 +129,49 @@ public class DocumentGrantOperation {
     }
   }
 
-  private boolean isGrantAllowed(Space space) {
+  /**
+   * @param space the document's space
+   * @param document the document, whose workspace holds the space's drive
+   * @return which targets the space lets this operation grant a document of
+   *         its own to
+   */
+  private Predicate<String> getGrantRule(Space space, Node document) {
     SpaceSecuritySettings settings;
     try {
       settings = spaceSecurityService.getSettings(space.getSpaceId());
     } catch (Exception e) {
       LOG.warn("Grants on documents of space {} skipped: its settings could not be read", space.getId(), e);
+      return target -> false;
+    }
+    if (settings.isLimitAccessManagementOn()
+        && (actor == null || !spaceSecurityService.canManageDocumentsAccess(space, settings, actor))) {
+      return target -> false;
+    }
+    if (!spaceSecurityService.isDocumentsKeptInside(settings)) {
+      return target -> true;
+    }
+    Map<String, Boolean> members = new HashMap<>();
+    Predicate<String> isMember = user -> members.computeIfAbsent(user, username -> isCommittedMember(space, username));
+    SpaceAccessClassifier classifier = new SpaceAccessClassifier(space.getGroupId(),
+                                                                 isMember,
+                                                                 guard.getDriveRootIdentities(space, document));
+    return target -> !classifier.isOutside(target);
+  }
+
+  /**
+   * @param space a space
+   * @param username a user named by a grant's target
+   * @return whether the user is enabled and holds a member or a manager row
+   *         of the space, read from the committed rows; false when it cannot be
+   *         read, so the grant is skipped
+   */
+  private boolean isCommittedMember(Space space, String username) {
+    try {
+      return spaceSecurityService.getCommittedMembers(space.getSpaceId(), Set.of(username)).contains(username);
+    } catch (RuntimeException e) {
+      LOG.warn("Grant to {} on documents of space {} skipped: its membership could not be read", username, space.getId(), e);
       return false;
     }
-    return !settings.isLimitAccessManagementOn()
-           || (actor != null && spaceSecurityService.canManageDocumentsAccess(space, settings, actor));
   }
 
   private String getDocumentId(Node document) {
