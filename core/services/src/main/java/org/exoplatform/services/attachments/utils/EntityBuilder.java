@@ -64,7 +64,8 @@ public class EntityBuilder {
                                 attachment.getPreviewBreadcrumb(),
                                 attachment.getVersion(),
                                 attachment.isCloudDrive(),
-                                attachment.isEXoDrive()
+                                attachment.isEXoDrive(),
+                                attachment.getSourceID()
 
     );
   }
@@ -104,6 +105,12 @@ public class EntityBuilder {
 
     Attachment attachment = new Attachment();
     attachment.setId(((NodeImpl) attachmentNode).getIdentifier());
+    if (originalAttachmentNode != attachmentNode) {
+      // The document the link points to: the online editor, in edit or view mode,
+      // and the thumbnails open it by this identifier, while the attachment keeps
+      // the link's own as its id
+      attachment.setSourceID(((NodeImpl) originalAttachmentNode).getIdentifier());
+    }
     String attachmentsTitle = getStringProperty(originalAttachmentNode, "exo:title");
     attachment.setTitle(attachmentsTitle);
     String attachmentsPath = attachmentNode.getPath();
