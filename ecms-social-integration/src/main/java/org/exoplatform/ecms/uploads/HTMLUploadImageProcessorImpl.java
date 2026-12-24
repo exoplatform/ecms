@@ -17,6 +17,8 @@ import javax.jcr.Session;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 
+import org.exoplatform.commons.api.notification.plugin.NotificationPluginUtils;
+import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.container.PortalContainer;
 import org.exoplatform.ecm.utils.text.Text;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
@@ -30,6 +32,7 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
+import org.exoplatform.services.resources.ResourceBundleService;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
@@ -55,6 +58,13 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
       + "|([0-9a-z_!~*'()-]+\\.)*([0-9a-z][0-9a-z-]{0,61})?[0-9a-z]\\.[a-z]{2,6}" + "|([a-zA-Z][-a-zA-Z0-9]+))"
       + "(:[0-9]{1,5})?)?" + "((/?)|(/[0-9a-zA-Z_!~*'().;?:@&=+$,%#-]+)+/?)$";
 
+  /**
+   * The key, in the SocialIntegration bundle, of the text that takes the place
+   * of an image a notes export leaves out because its space keeps its
+   * documents inside.
+   */
+  public static final String           KEPT_INSIDE_IMAGE_KEY        = "SocialIntegration.notesExport.imageKeptInside";
+
   private static final Log             LOG                          = ExoLogger.getLogger(HTMLUploadImageProcessorImpl.class);
 
   private static final Pattern         UPLOAD_ID_PATTERN            = Pattern.compile("uploadId=(([0-9]|[a-f]|[A-F])*)");
@@ -70,6 +80,9 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
   private static final String          NOTES_EXPORT_CHANNEL         = "notesExport";
 
   private static final int             MAX_FILE_NAME_BYTES          = 255;
+
+  /** One character of a tag, or one quoted attribute value, which may hold a '>'. */
+  private static final String          TAG_ATTRIBUTES               = "(?:\"[^\"]*\"|'[^']*'|[^'\">])";
 
   private static final int             MAX_EXTENSION_LENGTH         = 10;
 
@@ -543,9 +556,13 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
    * content with files name. Each file is read in a session of the exporter,
    * the identity of the current thread, or the anonymous one when the thread
    * has none: an image the exporter cannot read is left out, and its address
-   * stays as it is in the returned content. So is an image of a space that
-   * keeps its documents inside, whose refusal is logged with the channel
-   * {@value #NOTES_EXPORT_CHANNEL}, and an image whose space cannot be read.
+   * stays as it is in the returned content, as does that of an image whose
+   * space cannot be read. An image of a space that keeps its documents inside
+   * is left out too, its refusal logged with the channel
+   * {@value #NOTES_EXPORT_CHANNEL}, and each {@code <img>} element naming it
+   * is replaced by a {@code <span class="kept-inside-image">} holding a text
+   * saying so, in the exporter's language ({@value #KEPT_INSIDE_IMAGE_KEY});
+   * when that text cannot be read, its address stays as it is.
    * Each image is written to the temporary folder, shared by every export,
    * under a name of its own, {@code <random UUID>_<node name>}, created for
    * this call only; when the call fails, the files it wrote are deleted.
@@ -566,6 +583,7 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
       sessionProvider = new IdentitySessionProvider(repositoryService, exporter);
       DocumentSpaceGuard guard = getDocumentSpaceGuard();
       Map<Long, Boolean> decidedSpaces = new HashMap<>();
+      Set<String> keptInsideUrls = new HashSet<>();
       String restUploadUrl = "/" + portalContainer.getName() + "/" + portalContainer.getRestContextName() + "/images/"
           + getRepositoryName() + "/";
       while (content.contains(restUploadUrl)) {
@@ -576,7 +594,7 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
         String urlToReplace = restUploadUrl + workspace + "/" + nodeIdentifier;
         try {
           Node dataNode = wcmService.getReferencedContent(sessionProvider, workspace, nodeIdentifier);
-          if (dataNode != null && canExport(guard, dataNode, decidedSpaces, exporter.getUserId())) {
+          if (dataNode != null && canExport(guard, dataNode, decidedSpaces, exporter.getUserId(), keptInsideUrls, urlToReplace)) {
             Path tempFile = writeTempFile(dataNode, writtenFiles);
             urlToReplaces.put(urlToReplace,
                               IMAGE_URL_REPLACEMENT_PREFIX + tempFile.getFileName() + IMAGE_URL_REPLACEMENT_SUFFIX);
@@ -593,6 +611,9 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
       }
       if (!urlToReplaces.isEmpty()) {
         content_ = replaceUrl(content_, urlToReplaces);
+      }
+      if (!keptInsideUrls.isEmpty()) {
+        content_ = replaceKeptInsideImages(content_, keptInsideUrls, exporter.getUserId());
       }
       completed = true;
     } catch (Exception e) {
@@ -619,20 +640,113 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
   /**
    * Decides whether an image the exporter reads may leave in the export's
    * archive: not while its space keeps its documents inside, whoever the
-   * exporter is, nor when its space cannot be read.
+   * exporter is, its address then added to {@code keptInsideUrls}, nor when
+   * its space cannot be read.
    */
-  private boolean canExport(DocumentSpaceGuard guard, Node node, Map<Long, Boolean> decidedSpaces, String exporter) {
+  private boolean canExport(DocumentSpaceGuard guard,
+                            Node node,
+                            Map<Long, Boolean> decidedSpaces,
+                            String exporter,
+                            Set<String> keptInsideUrls,
+                            String url) {
     try {
       Space space = guard.getKeptInsideSpace(node, decidedSpaces);
       if (space == null) {
         return true;
       }
       guard.newDownloadRefusal(space, node, DocumentSpaceGuard.DOWNLOAD_ACTION).audit(exporter, NOTES_EXPORT_CHANNEL);
+      keptInsideUrls.add(url);
       return false;
     } catch (RepositoryException e) {
       LOG.warn("Whether the space of an exported image keeps its documents inside could not be read: the image is left out");
       LOG.debug("The space of an exported image could not be read", e);
       return false;
+    }
+  }
+
+  /**
+   * Replaces each {@code <img>} element whose source is one of the addresses,
+   * with or without a host and a query, by the text saying that its space keeps
+   * its documents inside, HTML-escaped, its '/' included, so that no text forms
+   * an export marker {@code //-<file name>-//} for its caller to read; leaves the
+   * content as it is when that text cannot be read.
+   */
+  private String replaceKeptInsideImages(String content, Set<String> urls, String exporter) {
+    String text = getKeptInsideImageText(exporter);
+    if (StringUtils.isBlank(text)) {
+      return content;
+    }
+    String replacement = "<span class=\"kept-inside-image\">" + StringUtils.replaceEach(text,
+                                                            new String[] { "&", "<", ">", "\"", "'", "/" },
+                                                            new String[] { "&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&#47;" })
+        + "</span>";
+    for (String url : urls) {
+      // an attribute value may hold a '>': the element ends at the first one
+      // outside quotes
+      Pattern image = Pattern.compile("<img\\b" + TAG_ATTRIBUTES + "*?\\bsrc\\s*=\\s*([\"'])[^\"']*" + Pattern.quote(url)
+          + "(?:\\?[^\"']*)?\\1" + TAG_ATTRIBUTES + "*>", Pattern.CASE_INSENSITIVE);
+      content = image.matcher(content).replaceAll(Matcher.quoteReplacement(replacement));
+    }
+    return content;
+  }
+
+  /**
+   * @return the text that takes the place of an image whose space keeps its
+   *         documents inside, in the language the platform's locale policy
+   *         gives the exporter, else in English: the portal's shared bundles,
+   *         SocialIntegration among them, answer the English text for a
+   *         language that lacks it, and a read that throws is made again in
+   *         English; null when neither can be read
+   */
+  private String getKeptInsideImageText(String exporter) {
+    ResourceBundleService resourceBundleService = getResourceBundleService();
+    if (resourceBundleService == null) {
+      LOG.warn("No resource bundle service: an image whose space keeps its documents inside keeps its address in the export");
+      return null;
+    }
+    Locale locale = Locale.ENGLISH;
+    try {
+      String language = getUserLanguage(exporter);
+      if (StringUtils.isNotBlank(language)) {
+        locale = Locale.forLanguageTag(language.replace('_', '-'));
+      }
+    } catch (RuntimeException e) {
+      LOG.debug("The language of the exporter {} could not be read: English is used", exporter, e);
+    }
+    String text;
+    try {
+      text = resourceBundleService.getSharedString(KEPT_INSIDE_IMAGE_KEY, locale);
+    } catch (RuntimeException e) {
+      LOG.debug("The text {} could not be read in {}", KEPT_INSIDE_IMAGE_KEY, locale, e);
+      text = Locale.ENGLISH.equals(locale) ? null : readEnglishText(resourceBundleService);
+    }
+    if (text == null) {
+      LOG.warn("The text {} could not be read: an image whose space keeps its documents inside keeps its address in the export",
+               KEPT_INSIDE_IMAGE_KEY);
+    }
+    return text;
+  }
+
+  /**
+   * @return the language the platform's locale policy gives the user
+   */
+  protected String getUserLanguage(String userId) {
+    return NotificationPluginUtils.getLanguage(userId);
+  }
+
+  /**
+   * @return the service reading the platform's resource bundles
+   */
+  protected ResourceBundleService getResourceBundleService() {
+    return CommonsUtils.getService(ResourceBundleService.class);
+  }
+
+  private String readEnglishText(ResourceBundleService resourceBundleService) {
+    try {
+      return resourceBundleService.getSharedString(KEPT_INSIDE_IMAGE_KEY, Locale.ENGLISH);
+    } catch (RuntimeException e) {
+      LOG.debug("The text {} could not be read in English", KEPT_INSIDE_IMAGE_KEY, e);
+      return null;
     }
   }
 
