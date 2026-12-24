@@ -406,10 +406,11 @@ public class ShareDocumentService implements IShareDocumentService, Startable {
           }
           String target = "*:" + targetSpace.getGroupId();
           boolean targetHeld = DocumentGrantOperation.holdsRead(document, target);
-          if (!targetHeld && !grantOperation.canGrant(document, target)) {
-            // The activity is shared without giving the target space access to
-            // this document; a space whose own READ entry the document holds
-            // needs no decision
+          if (targetHeld ? !grantOperation.canShareToReader(document, target) : !grantOperation.canGrant(document, target)) {
+            // The activity is shared without giving the target space access to,
+            // or a shortcut of, this document; a space whose own READ entry the
+            // document holds is granted nothing, so only "Keep documents inside
+            // the space" decides its shortcut
             continue;
           }
 

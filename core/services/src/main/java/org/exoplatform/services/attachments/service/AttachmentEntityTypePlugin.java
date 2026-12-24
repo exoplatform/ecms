@@ -33,10 +33,12 @@ import static org.exoplatform.services.attachments.utils.Utils.EMPTY_STRING;
 public class AttachmentEntityTypePlugin extends BaseComponentPlugin {
 
   /**
-   * Named among an entity's spaces when the audience the entity type's plugin
-   * reads for the entity's attachments holds an identity that lies in none of
-   * them, a user who is not their member or a group that is no space's: the
-   * entity then lies in no space alone
+   * Named among an entity's spaces when the entity type's plugin finds, in the
+   * audience it reads for the entity's attachments, an identity that lies in
+   * none of them, a user who is not their member or a group that is no
+   * space's: the entity then lies in no space alone. A plugin naming several
+   * spaces need not read that audience, the entity lying in no space alone
+   * already
    */
   public static final long OUTSIDE_SPACES = -1L;
 
@@ -77,10 +79,10 @@ public class AttachmentEntityTypePlugin extends BaseComponentPlugin {
    *
    * @param entityId ID of the entity
    * @return the identifiers of the spaces the entity lies in, with
-   *         {@link #OUTSIDE_SPACES} among them when the audience this plugin
-   *         reads for the entity's attachments holds an identity that lies in
-   *         none of them; empty when it lies in none, or when they cannot be
-   *         told
+   *         {@link #OUTSIDE_SPACES} among them when this plugin finds, in
+   *         the audience it reads for the entity's attachments, an identity
+   *         that lies in none of them; empty when it lies in none, or when
+   *         they cannot be told
    */
   public Set<Long> getEntitySpaceIds(long entityId) {
     return Collections.emptySet();

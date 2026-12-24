@@ -232,9 +232,10 @@ public class ShareDocumentServiceSpaceGrantTest {
 
   /**
    * A target space whose own READ entry the document holds is due no grant:
-   * nothing is decided for it, and the document is published to it. Mutant:
-   * deciding before reading the access list asks the space, which refuses,
-   * and publishes nothing.
+   * only "Keep documents inside the space" decides its shortcut, and a target
+   * it lets have one gets the document published to it. Mutant: deciding the
+   * grant before reading the access list asks the space, which refuses, and
+   * publishes nothing.
    */
   @Test
   public void testATargetSpaceThatAlreadyReadsTheDocumentNeedsNoDecision() throws Exception {
@@ -244,12 +245,36 @@ public class ShareDocumentServiceSpaceGrantTest {
                                                                  List.of(new AccessControlEntry("*:" + TARGET_GROUP,
                                                                                                 PermissionType.READ))));
     when(session.getNodeByIdentifier("documentId")).thenReturn(readDocument);
+    when(grantOperation.canShareToReader(readDocument, "*:" + TARGET_GROUP)).thenReturn(true);
     IllegalStateException published = new IllegalStateException("published");
     doThrow(published).when(shareDocumentService)
                       .publishDocumentToSpace(TARGET_GROUP, readDocument, "", PermissionType.READ, false);
 
     assertSame(published, assertThrows(IllegalStateException.class,
                                        () -> shareDocumentService.shareDocumentActivityToSpace(sharedActivity)));
+    verify(grantOperation, never()).canGrant(any(), anyString());
+  }
+
+  /**
+   * Under "Keep documents inside the space", a target outside the document's
+   * space that already reads it is given no shortcut either: the activity is
+   * shared, the document is not published to the target (eXip 7.3.0.51, row
+   * #10). Mutant: a target that reads the document published without a
+   * decision.
+   */
+  @Test
+  public void testATargetThatAlreadyReadsADocumentKeptInsideGetsNoShortcut() throws Exception {
+    ExtendedNode readDocument = mock(ExtendedNode.class);
+    when(readDocument.isNodeType("exo:privilegeable")).thenReturn(true);
+    when(readDocument.getACL()).thenReturn(new AccessControlList("root",
+                                                                 List.of(new AccessControlEntry("*:" + TARGET_GROUP,
+                                                                                                PermissionType.READ))));
+    when(session.getNodeByIdentifier("documentId")).thenReturn(readDocument);
+    when(grantOperation.canShareToReader(readDocument, "*:" + TARGET_GROUP)).thenReturn(false);
+
+    shareDocumentService.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(shareDocumentService, never()).publishDocumentToSpace(anyString(), any(), anyString(), anyString(), anyBoolean());
     verify(grantOperation, never()).canGrant(any(), anyString());
   }
 

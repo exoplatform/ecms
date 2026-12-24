@@ -530,7 +530,7 @@ public class AttachmentsRestService implements ResourceContainer {
 
   /**
    * Answers an attachment refused by the space settings with its message code,
-   * which the attachments drawer shows as a label, and records the refusal
+   * the key of the label a client shows for it, and records the refusal
    */
   private Response refuseAttachment(ActivityAttachmentRefusedException refusal) {
     refusal.audit(getCurrentUserIdentity().getUserId(), REST_CHANNEL);

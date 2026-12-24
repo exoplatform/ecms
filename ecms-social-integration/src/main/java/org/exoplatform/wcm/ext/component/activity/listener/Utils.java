@@ -1110,9 +1110,10 @@ public class Utils {
   /**
    * Posts a system comment on the activity of a document. When that activity
    * lies in another stream than the space keeping the document inside, social
-   * refuses the comment (eXip 7.3.0.51, row #11): it would carry the
-   * document's change out of its space, so it is not posted, and nothing is
-   * logged above DEBUG.
+   * refuses the comment (eXip 7.3.0.51, row #11), a new post naming the
+   * document there: it is not posted, and nothing is logged above DEBUG. The
+   * activity itself, which already names the document, is still updated, as
+   * social decides on an update only the documents it adds.
    *
    * @return whether the comment is stored
    */

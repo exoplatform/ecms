@@ -407,6 +407,38 @@ public class DocumentSpaceGuardTest {
   }
 
   /**
+   * A shortcut for a target that already reads the document grants no access:
+   * "Limit Access Management" does not decide it, even for an actor it would
+   * refuse, while "Keep documents inside the space" keeps it out of a target
+   * outside the document's space, recorded as a skipped grant (eXip 7.3.0.51,
+   * row #10). One operation reads a space's settings and its drive root once
+   * for both decisions. Mutants: the limit rule asked, the kept-inside rule
+   * left out, the settings read per decision.
+   */
+  @Test
+  public void testAShortcutToAReaderIsDecidedByKeepDocumentsInsideAlone() throws Exception {
+    SpaceSecuritySettings settings = new SpaceSecuritySettings(true, true, true);
+    when(spaceSecurityService.getSettings(5L)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+    doReturn(Set.of()).when(guard).getDriveRootIdentities(eq(space), any());
+    DocumentGrantOperation operation = guard.newGrantOperation("mary", DocumentGrantOperation.SOURCE_ACTIVITY_SHARE);
+    Node document = node(DOCUMENT_PATH);
+
+    assertFalse(operation.canShareToReader(document, "*:/spaces/target"));
+    assertTrue(operation.canShareToReader(document, "*:/spaces/marketing"));
+    verify(spaceSecurityService, never()).canManageDocumentsAccess(any(), any(), any());
+    audit.verify(() -> SpaceSecurityAudit.grantSkipped(5L, "id", "*:/spaces/target", "activityShare"));
+    when(spaceSecurityService.canManageDocumentsAccess(space, settings, "mary")).thenReturn(true);
+    assertFalse(operation.canGrant(document, "*:/spaces/target"));
+    verify(spaceSecurityService, times(1)).getSettings(5L);
+    verify(guard, times(1)).getDriveRootIdentities(eq(space), any());
+
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(false);
+    assertTrue(guard.newGrantOperation("mary", DocumentGrantOperation.SOURCE_ACTIVITY_SHARE)
+                    .canShareToReader(document, "*:/spaces/target"));
+  }
+
+  /**
    * A publisher whom "Limit Access Management" lets grant is still refused a
    * target outside a space keeping its documents inside. Mutant: the kept
    * inside rule read only when Limit Access Management is off.
