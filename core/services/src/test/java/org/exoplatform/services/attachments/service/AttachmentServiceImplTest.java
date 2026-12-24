@@ -19,6 +19,8 @@ package org.exoplatform.services.attachments.service;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.eq;
@@ -41,6 +43,7 @@ import static org.mockito.Mockito.atLeastOnce;
 
 import java.security.AccessControlException;
 import java.util.List;
+import java.util.Set;
 
 import javax.jcr.AccessDeniedException;
 import javax.jcr.Node;
@@ -51,11 +54,13 @@ import javax.jcr.ItemNotFoundException;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.model.AttachmentContextEntity;
 import org.exoplatform.services.attachments.model.Permission;
 import org.exoplatform.services.attachments.plugin.AttachmentACLPlugin;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
@@ -81,6 +86,9 @@ import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import io.meeds.portal.plugin.AclPlugin;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
+import org.exoplatform.social.core.space.model.Space;
+
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 
 /**
  * The attachment writes that start from the list of an entity's attachments,
@@ -900,6 +908,114 @@ public class AttachmentServiceImplTest {
 
     verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
     verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * "Keep documents inside the space" (eXip 7.3.0.51, D-19): a document of such
+   * a space is linked to an entity lying in that space alone, as the entity
+   * type's plugin names its spaces, and refused otherwise, before the plugin
+   * prepares the link. Mutants: the check removed, an entity of several spaces
+   * accepted (any instead of all), an entity of no space accepted.
+   */
+  @Test
+  public void aDocumentKeptInsideIsLinkedToAnEntityOfItsSpaceAlone() throws Exception {
+    AttachmentEntityTypePlugin typePlugin = keptInsideTypePlugin(Set.of(7L));
+    doReturn(new Attachment()).when(attachmentService).getAttachmentByIdByEntity(ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID, USER_IDENTITY_ID);
+
+    attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+
+    verify(typePlugin).getlinkedAttachments(ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID, "john");
+    verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+  }
+
+  @Test
+  public void aDocumentKeptInsideIsRefusedForAnEntityOfAnotherSpace() throws Exception {
+    AttachmentEntityTypePlugin typePlugin = keptInsideTypePlugin(Set.of(8L));
+
+    assertAttachRefused(() -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID));
+
+    verify(typePlugin, never()).getlinkedAttachments(anyString(), anyLong(), anyString(), any());
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+  }
+
+  @Test
+  public void aDocumentKeptInsideIsRefusedForAnEntityOfItsSpaceAndAnother() throws Exception {
+    keptInsideTypePlugin(Set.of(7L, 8L));
+
+    assertAttachRefused(() -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID));
+
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * A type with no entity type plugin names no space: the bare plugin fails
+   * closed
+   */
+  @Test
+  public void aDocumentKeptInsideIsRefusedForAnEntityOfNoSpace() throws Exception {
+    keptInsideDocument();
+
+    assertAttachRefused(() -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, "workflow", DOCUMENT_ID));
+
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+  }
+
+  @Test
+  public void aDocumentOfAnotherSpaceIsLinkedAnywhere() throws Exception {
+    AttachmentEntityTypePlugin typePlugin = keptInsideTypePlugin(Set.of(8L));
+    when(guard.getKeptInsideSpace(any(), any())).thenReturn(null);
+    doReturn(new Attachment()).when(attachmentService).getAttachmentByIdByEntity(ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID, USER_IDENTITY_ID);
+
+    attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+
+    verify(typePlugin, never()).getEntitySpaceIds(anyLong());
+    verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+  }
+
+  /**
+   * An attachment list naming one refused document changes nothing: no
+   * attachment is detached, none is linked. Mutant: the check moved after the
+   * removals.
+   */
+  @Test
+  public void anAttachmentListWithOneRefusedDocumentChangesNothing() throws Exception {
+    keptInsideTypePlugin(Set.of(8L));
+    when(attachmentStorage.getAttachmentsByEntity(ENTITY_ID, ENTITY_TYPE)).thenReturn(List.of(visible("removed")));
+
+    assertAttachRefused(() -> attachmentService.updateEntityAttachments(USER_IDENTITY_ID,
+                                                                       ENTITY_ID,
+                                                                       ENTITY_TYPE,
+                                                                       List.of(DOCUMENT_ID)));
+
+    verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+    verify(attachmentStorage, never()).deleteAllEntityAttachments(nullable(AttachmentContextEntity.class));
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+  }
+
+  private AttachmentEntityTypePlugin keptInsideTypePlugin(Set<Long> entitySpaceIds) throws Exception {
+    keptInsideDocument();
+    AttachmentEntityTypePlugin typePlugin = mock(AttachmentEntityTypePlugin.class);
+    when(typePlugin.getEntityType()).thenReturn(ENTITY_TYPE);
+    when(typePlugin.getEntitySpaceIds(ENTITY_ID)).thenReturn(entitySpaceIds);
+    when(typePlugin.getlinkedAttachments(anyString(), anyLong(), anyString(), any())).thenReturn(List.of(DOCUMENT_ID));
+    attachmentService.addAttachmentEntityTypePlugin(typePlugin);
+    return typePlugin;
+  }
+
+  private void keptInsideDocument() throws Exception {
+    Space keptInsideSpace = new Space();
+    keptInsideSpace.setId(7L);
+    Node documentNode = session.getNodeByIdentifier(DOCUMENT_ID);
+    when(guard.getKeptInsideSpace(eq(documentNode), any())).thenReturn(keptInsideSpace);
+    when(guard.getDocumentIdentifier(documentNode)).thenReturn(DOCUMENT_ID);
+  }
+
+  private void assertAttachRefused(ThrowingRunnable call) {
+    ActivityAttachmentRefusedException refusal = assertThrows(ActivityAttachmentRefusedException.class, call);
+    assertEquals(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH, refusal.getMessageCode());
+    assertEquals(7L, refusal.getSpaceId());
+    assertEquals(DOCUMENT_ID, refusal.getDocumentId());
+    assertEquals(ActivityAttachmentRefusedException.ATTACH_ACTION, refusal.getAction());
   }
 
   /**

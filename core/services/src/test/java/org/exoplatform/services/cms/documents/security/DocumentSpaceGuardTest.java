@@ -37,8 +37,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 import javax.jcr.AccessDeniedException;
 import javax.jcr.ItemNotFoundException;
@@ -361,6 +363,108 @@ public class DocumentSpaceGuardTest {
     when(spaceSecurityService.getSettings(5L)).thenReturn(new SpaceSecuritySettings(true, false, true));
     assertFalse(guard.newGrantOperation(null, DocumentGrantOperation.SOURCE_NEWS).canGrant(node(DOCUMENT_PATH), "any"));
     verify(spaceSecurityService, never()).canManageDocumentsAccess(any(), any(), any());
+  }
+
+  /**
+   * "Keep documents inside the space" refuses, whoever the actor, a grant to a
+   * target outside the document's space (eXip 7.3.0.51, rows #10, #12, #13):
+   * another space's group, a sub-space (a group of its own, named after the
+   * sub-space: here one whose name starts with the space's), a group below the
+   * space's group, everyone, a platform group, a user who is not a committed
+   * member. A membership of the space's own group, a committed member and an
+   * identity of the drive root's access list are granted, the settings read
+   * once. Mutants: the rule removed, the classifier inverted, the members read
+   * from another space, the drive root's identities left out.
+   */
+  @Test
+  public void testGrantOutsideTheSpaceSkippedWhenItsDocumentsAreKeptInside() throws Exception {
+    SpaceSecuritySettings settings = new SpaceSecuritySettings(false, true, true);
+    when(spaceSecurityService.getSettings(5L)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+    when(spaceSecurityService.getCommittedMembers(eq(5L), any())).thenAnswer(invocation -> {
+      Collection<String> users = invocation.getArgument(1);
+      return users.contains("member") ? Set.of("member") : Set.of();
+    });
+    doReturn(Set.of("*:/platform/administrators")).when(guard).getDriveRootIdentities(eq(space), any());
+    DocumentGrantOperation operation = guard.newGrantOperation("root", DocumentGrantOperation.SOURCE_ACTIVITY_SHARE);
+    Node document = node(DOCUMENT_PATH);
+
+    assertFalse(operation.canGrant(document, "*:/spaces/target"));
+    assertFalse(operation.canGrant(document, "*:/spaces/marketing_team"));
+    assertFalse(operation.canGrant(document, "*:/spaces/marketing/sub"));
+    assertFalse(operation.canGrant(document, "any"));
+    assertFalse(operation.canGrant(document, "*:/platform/users"));
+    assertFalse(operation.canGrant(document, "visitor"));
+    assertTrue(operation.canGrant(document, "*:/spaces/marketing"));
+    assertTrue(operation.canGrant(document, "member:/spaces/marketing"));
+    assertTrue(operation.canGrant(document, "member"));
+    assertTrue(operation.canGrant(document, "*:/platform/administrators"));
+
+    verify(spaceSecurityService, times(1)).getSettings(5L);
+    verify(spaceSecurityService, never()).canManageDocumentsAccess(any(), any(), anyString());
+    audit.verify(() -> SpaceSecurityAudit.grantSkipped(5L, "id", "any", "activityShare"));
+    audit.verify(() -> SpaceSecurityAudit.grantSkipped(anyLong(), any(), any(), any()), times(6));
+  }
+
+  /**
+   * A shortcut for a target that already reads the document grants no access:
+   * "Limit Access Management" does not decide it, even for an actor it would
+   * refuse, while "Keep documents inside the space" keeps it out of a target
+   * outside the document's space, recorded as a skipped grant (eXip 7.3.0.51,
+   * row #10). One operation reads a space's settings and its drive root once
+   * for both decisions. Mutants: the limit rule asked, the kept-inside rule
+   * left out, the settings read per decision.
+   */
+  @Test
+  public void testAShortcutToAReaderIsDecidedByKeepDocumentsInsideAlone() throws Exception {
+    SpaceSecuritySettings settings = new SpaceSecuritySettings(true, true, true);
+    when(spaceSecurityService.getSettings(5L)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+    doReturn(Set.of()).when(guard).getDriveRootIdentities(eq(space), any());
+    DocumentGrantOperation operation = guard.newGrantOperation("mary", DocumentGrantOperation.SOURCE_ACTIVITY_SHARE);
+    Node document = node(DOCUMENT_PATH);
+
+    assertFalse(operation.canShareToReader(document, "*:/spaces/target"));
+    assertTrue(operation.canShareToReader(document, "*:/spaces/marketing"));
+    verify(spaceSecurityService, never()).canManageDocumentsAccess(any(), any(), any());
+    audit.verify(() -> SpaceSecurityAudit.grantSkipped(5L, "id", "*:/spaces/target", "activityShare"));
+    when(spaceSecurityService.canManageDocumentsAccess(space, settings, "mary")).thenReturn(true);
+    assertFalse(operation.canGrant(document, "*:/spaces/target"));
+    verify(spaceSecurityService, times(1)).getSettings(5L);
+    verify(guard, times(1)).getDriveRootIdentities(eq(space), any());
+
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(false);
+    assertTrue(guard.newGrantOperation("mary", DocumentGrantOperation.SOURCE_ACTIVITY_SHARE)
+                    .canShareToReader(document, "*:/spaces/target"));
+  }
+
+  /**
+   * A publisher whom "Limit Access Management" lets grant is still refused a
+   * target outside a space keeping its documents inside. Mutant: the kept
+   * inside rule read only when Limit Access Management is off.
+   */
+  @Test
+  public void testGrantOutsideTheSpaceSkippedForAPublisherWhenItsDocumentsAreKeptInside() throws Exception {
+    SpaceSecuritySettings settings = new SpaceSecuritySettings(true, true, true);
+    when(spaceSecurityService.getSettings(5L)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+    when(spaceSecurityService.canManageDocumentsAccess(space, settings, "pub")).thenReturn(true);
+    doReturn(Set.of()).when(guard).getDriveRootIdentities(eq(space), any());
+    DocumentGrantOperation operation = guard.newGrantOperation("pub", DocumentGrantOperation.SOURCE_NEWS);
+
+    assertFalse(operation.canGrant(node(DOCUMENT_PATH), "*:/spaces/target"));
+    assertTrue(operation.canGrant(node(DOCUMENT_PATH), "*:/spaces/marketing"));
+  }
+
+  @Test
+  public void testGrantToAUserSkippedWhenItsMembershipCannotBeRead() throws Exception {
+    SpaceSecuritySettings settings = new SpaceSecuritySettings(false, true, true);
+    when(spaceSecurityService.getSettings(5L)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+    when(spaceSecurityService.getCommittedMembers(eq(5L), any())).thenThrow(new IllegalStateException("database"));
+    doReturn(Set.of()).when(guard).getDriveRootIdentities(eq(space), any());
+
+    assertFalse(guard.newGrantOperation("root", DocumentGrantOperation.SOURCE_TASK).canGrant(node(DOCUMENT_PATH), "member"));
   }
 
   @Test

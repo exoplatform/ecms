@@ -78,6 +78,8 @@ import org.exoplatform.wcm.ext.component.activity.ContentUIActivity;
 import org.exoplatform.wcm.ext.component.activity.FileUIActivity;
 import org.exoplatform.web.application.RequestContext;
 
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
+
 
 
 /**
@@ -385,8 +387,7 @@ public class Utils {
         activityManager.updateActivity(activity);
       } else {
         updateNotifyMessages(activity, activity.getTemplateParams().get(ContentUIActivity.MESSAGE), activity.getTemplateParams().get(ContentUIActivity.SYSTEM_COMMENT));
-        activityManager.saveComment(exa, activity);
-        if (activityCommonService.isEditing(node)) {
+        if (saveSystemComment(activityManager, exa, activity) && activityCommonService.isEditing(node)) {
           commentID = activity.getId();
           if (node.canAddMixin(MIX_COMMENT)) node.addMixin(MIX_COMMENT);
           if (node.isNodeType(MIX_COMMENT)) node.setProperty(MIX_COMMENT_ID, commentID);
@@ -426,8 +427,7 @@ public class Utils {
           LOG.info("No activity is deleted, return no related activity");
         }
         if (exa != null && !commentFlag && isSystemComment) {
-          activityManager.saveComment(exa, activity);
-          if (activityCommonService.isEditing(node)) {
+          if (saveSystemComment(activityManager, exa, activity) && activityCommonService.isEditing(node)) {
             commentID = activity.getId();
             if (node.canAddMixin(MIX_COMMENT)) node.addMixin(MIX_COMMENT);
             if (node.isNodeType(MIX_COMMENT)) node.setProperty(MIX_COMMENT_ID, commentID);
@@ -520,8 +520,7 @@ public class Utils {
         activityManager.updateActivity(activity);
       } else {
         updateNotifyMessages(activity, activity.getTemplateParams().get(ContentUIActivity.MESSAGE), activity.getTemplateParams().get(ContentUIActivity.SYSTEM_COMMENT));
-        activityManager.saveComment(exa, activity);
-        if (activityCommonService.isEditing(node)) {
+        if (saveSystemComment(activityManager, exa, activity) && activityCommonService.isEditing(node)) {
           commentID = activity.getId();
           if (node.canAddMixin(MIX_COMMENT)) node.addMixin(MIX_COMMENT);
           if (node.isNodeType(MIX_COMMENT)) node.setProperty(MIX_COMMENT_ID, commentID);
@@ -563,8 +562,7 @@ public class Utils {
         if (exa != null && !commentFlag && isComment) {
           activity.setId(null);
           updateNotifyMessages(activity, activity.getTemplateParams().get(ContentUIActivity.MESSAGE), activity.getTemplateParams().get(ContentUIActivity.SYSTEM_COMMENT));
-          activityManager.saveComment(exa, activity);
-          if (activityCommonService.isEditing(node)) {
+          if (saveSystemComment(activityManager, exa, activity) && activityCommonService.isEditing(node)) {
             commentID = activity.getId();
             if (node.canAddMixin(MIX_COMMENT)) node.addMixin(MIX_COMMENT);
             if (node.isNodeType(MIX_COMMENT)) node.setProperty(MIX_COMMENT_ID, commentID);
@@ -1108,4 +1106,27 @@ public class Utils {
       return null;
     }
   }
+
+  /**
+   * Posts a system comment on the activity of a document. When that activity
+   * lies in another stream than the space keeping the document inside, social
+   * refuses the comment (eXip 7.3.0.51, row #11), a new post naming the
+   * document there: it is not posted, and nothing is logged above DEBUG. The
+   * activity itself, which already names the document, is still updated, as
+   * social decides on an update only the documents it adds.
+   *
+   * @return whether the comment is stored
+   */
+  static boolean saveSystemComment(ActivityManager activityManager, ExoSocialActivity activity, ExoSocialActivity comment) {
+    try {
+      activityManager.saveComment(activity, comment);
+      return true;
+    } catch (ActivityAttachmentRefusedException e) {
+      LOG.debug("The system comment on activity {} is not posted: its document's space keeps its documents inside",
+                activity.getId(),
+                e);
+      return false;
+    }
+  }
+
 }

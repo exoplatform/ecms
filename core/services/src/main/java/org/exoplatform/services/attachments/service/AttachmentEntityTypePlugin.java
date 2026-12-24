@@ -22,6 +22,7 @@ import org.exoplatform.container.component.BaseComponentPlugin;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 import static org.exoplatform.services.attachments.utils.Utils.EMPTY_STRING;
 
@@ -30,6 +31,16 @@ import static org.exoplatform.services.attachments.utils.Utils.EMPTY_STRING;
  * to customize how and where attachments will be saved after they are attached to a specific entity.
  */
 public class AttachmentEntityTypePlugin extends BaseComponentPlugin {
+
+  /**
+   * Named among an entity's spaces when the entity type's plugin finds, in the
+   * audience it reads for the entity's attachments, an identity that lies in
+   * none of them, a user who is not their member or a group that is no
+   * space's: the entity then lies in no space alone. A plugin naming several
+   * spaces need not read that audience, the entity lying in no space alone
+   * already
+   */
+  public static final long OUTSIDE_SPACES = -1L;
 
   /**
    * Returns the ID of the attachment to link with the entity
@@ -58,6 +69,23 @@ public class AttachmentEntityTypePlugin extends BaseComponentPlugin {
   @SuppressWarnings("deprecation")
   public List<String> getlinkedAttachments(String entityType, long entityId, String attachmentId, String username) {
     return getlinkedAttachments(entityType, entityId, attachmentId);
+  }
+
+  /**
+   * Names the spaces an entity of this type lies in, so that a document of a
+   * space keeping its documents inside is attached only to an entity lying in
+   * that space alone. This default names none: a type whose plugin does not
+   * override it refuses every such document.
+   *
+   * @param entityId ID of the entity
+   * @return the identifiers of the spaces the entity lies in, with
+   *         {@link #OUTSIDE_SPACES} among them when this plugin finds, in
+   *         the audience it reads for the entity's attachments, an identity
+   *         that lies in none of them; empty when it lies in none, or when
+   *         they cannot be told
+   */
+  public Set<Long> getEntitySpaceIds(long entityId) {
+    return Collections.emptySet();
   }
 
   /**
