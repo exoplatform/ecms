@@ -26,6 +26,7 @@ import javax.jcr.*;
 import org.apache.commons.lang3.StringUtils;
 
 import io.meeds.portal.plugin.AclPlugin;
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 import io.meeds.social.space.security.exception.SpaceSecurityRefusedException;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
@@ -148,6 +149,7 @@ public class AttachmentServiceImpl implements AttachmentService {
     // Both rights are checked before the entity type plugin prepares the link
     checkCanEditEntity(userIdentityId, entityType, entityId);
     checkCanReadAttachment(entityType, attachmentId, userIdentity);
+    checkCanAttachInside(entityType, entityId, attachmentId);
 
     List<String> attachmentIds = getAttachmentEntityTypePlugin(entityType).getlinkedAttachments(entityType,
                                                                                                entityId,
@@ -200,6 +202,9 @@ public class AttachmentServiceImpl implements AttachmentService {
       Identity userIdentity = identityManager.getIdentity(String.valueOf(userIdentityId));
       for (String newAttachmentId : newAttachmentIds) {
         checkCanReadAttachment(entityType, newAttachmentId, userIdentity);
+      }
+      for (String newAttachmentId : newAttachmentIds) {
+        checkCanAttachInside(entityType, entityId, newAttachmentId);
       }
     }
     // delete removed attachments, except the ones the user can't see: the list
@@ -348,6 +353,38 @@ public class AttachmentServiceImpl implements AttachmentService {
   private boolean isReadWithoutAdministrators(String entityType) {
     AttachmentACLPlugin attachmentACLPlugin = findAclPlugin(entityType);
     return attachmentACLPlugin != null && attachmentACLPlugin.readsWithoutAdministrators();
+  }
+
+  /**
+   * Refuses to attach a document of a space keeping its documents inside to an
+   * entity that does not lie in that space alone, as the entity type's plugin
+   * names the spaces the entity lies in. Nobody is exempt. Read through the
+   * user's session, whose read right on the attachment is checked before.
+   *
+   * @throws ActivityAttachmentRefusedException when the entity lies in no
+   *           space, or in another space than the document's
+   */
+  private void checkCanAttachInside(String entityType, long entityId, String attachmentId) {
+    DocumentSpaceGuard guard = getDocumentSpaceGuard();
+    try {
+      Session session = Utils.getSession(sessionProviderService, repositoryService);
+      Node attachmentNode = ((ExtendedSession) session).getNodeByIdentifier(attachmentId);
+      Space space = guard.getKeptInsideSpace(attachmentNode, new HashMap<>());
+      if (space != null && !liesInSpaceAlone(getAttachmentEntityTypePlugin(entityType).getEntitySpaceIds(entityId), space)) {
+        throw new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
+                                                     space.getSpaceId(),
+                                                     guard.getDocumentIdentifier(attachmentNode),
+                                                     ActivityAttachmentRefusedException.ATTACH_ACTION);
+      }
+    } catch (RepositoryException e) {
+      throw new IllegalStateException("Whether the space of attachment " + attachmentId
+          + " keeps its documents inside could not be read", e);
+    }
+  }
+
+  private static boolean liesInSpaceAlone(Set<Long> entitySpaceIds, Space space) {
+    return entitySpaceIds != null && !entitySpaceIds.isEmpty()
+        && entitySpaceIds.stream().allMatch(spaceId -> spaceId != null && spaceId == space.getSpaceId());
   }
 
   /**

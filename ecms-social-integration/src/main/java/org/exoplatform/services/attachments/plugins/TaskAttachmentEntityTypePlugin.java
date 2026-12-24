@@ -19,7 +19,10 @@ package org.exoplatform.services.attachments.plugins;
 import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.security.ConversationState;
+import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 import org.apache.commons.lang3.StringUtils;
 import org.exoplatform.services.attachments.service.AttachmentEntityTypePlugin;
 import org.exoplatform.services.attachments.utils.Utils;
@@ -54,6 +57,8 @@ import static org.exoplatform.services.wcm.core.NodetypeConstant.*;
 public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
 
   private static final Log           LOG                      = ExoLogger.getExoLogger(TaskAttachmentEntityTypePlugin.class);
+
+  private static final String        SPACES_GROUP_PREFIX      = "/spaces/";
 
   private final TaskService          taskService;
 
@@ -189,8 +194,90 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
     return Collections.singletonList(attachmentId);
   }
 
+  /**
+   * A task lies in the spaces whose group its project names among its
+   * participators and its managers. The audience read for its attachments is
+   * the identities its project names and the task's creator, assignee and
+   * coworkers: those TaskAttachmentACLPlugin shows them to, the platform
+   * administrators aside, plus a user the project names who, out of the
+   * project's space, is no longer shown them. A user mentioned in a comment
+   * sees the task, not its attachments, and does not count. When a user of
+   * that audience is not a committed member of the one space the project
+   * names, or a group the project names is no space's, the task lies in no
+   * space alone ({@link #OUTSIDE_SPACES}), as a process whose requesters go
+   * beyond its space's members (eXip 7.3.0.51, D-44). A project naming no
+   * space group, a personal one, lies in none.
+   */
+  @Override
+  public Set<Long> getEntitySpaceIds(long entityId) {
+    try {
+      TaskDto task = taskService.getTask(entityId);
+      if (task == null || task.getStatus() == null || task.getStatus().getProject() == null) {
+        return Collections.emptySet();
+      }
+      long projectId = task.getStatus().getProject().getId();
+      // The project's managers count with its participators: ProjectDto#canView
+      // reads both
+      Set<String> projectPermissions = new HashSet<>();
+      Set<String> participators = projectService.getParticipator(projectId);
+      if (participators != null) {
+        projectPermissions.addAll(participators);
+      }
+      Set<String> managers = projectService.getManager(projectId);
+      if (managers != null) {
+        projectPermissions.addAll(managers);
+      }
+      Set<Long> spaceIds = new HashSet<>();
+      Set<String> users = new HashSet<>();
+      boolean outsideGroup = false;
+      for (String permission : projectPermissions) {
+        int separator = permission.indexOf(':');
+        if (separator <= 0) {
+          users.add(permission);
+          continue;
+        }
+        String groupId = permission.substring(separator + 1);
+        Space space = groupId.startsWith(SPACES_GROUP_PREFIX) ? getSpaceService().getSpaceByGroupId(groupId) : null;
+        if (space == null) {
+          outsideGroup = true;
+        } else {
+          spaceIds.add(space.getSpaceId());
+        }
+      }
+      // The task's creator, assignee and coworkers see its attachments too
+      // (TaskAttachmentACLPlugin, TaskUtil#hasEditPermission)
+      Set<String> taskUsers = new HashSet<>();
+      taskUsers.add(task.getCreatedBy());
+      taskUsers.add(task.getAssignee());
+      Set<String> coworkers = taskService.getCoworker(entityId);
+      if (coworkers != null) {
+        taskUsers.addAll(coworkers);
+      }
+      taskUsers.stream().filter(StringUtils::isNotBlank).forEach(users::add);
+      if (spaceIds.isEmpty()) {
+        return Collections.emptySet();
+      }
+      if (outsideGroup || (spaceIds.size() == 1 && !users.isEmpty()
+          && !getSpaceSecurityService().getCommittedMembers(spaceIds.iterator().next(), users).containsAll(users))) {
+        spaceIds.add(OUTSIDE_SPACES);
+      }
+      return spaceIds;
+    } catch (Exception e) {
+      LOG.warn("The spaces of task {} could not be read: a document its space keeps inside is not attached to it", entityId, e);
+      return Collections.emptySet();
+    }
+  }
+
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
     return DocumentSpaceGuard.getInstance();
+  }
+
+  protected SpaceService getSpaceService() {
+    return CommonsUtils.getService(SpaceService.class);
+  }
+
+  protected SpaceSecurityService getSpaceSecurityService() {
+    return CommonsUtils.getService(SpaceSecurityService.class);
   }
 
   private Space getDocumentSpace(Node document) {

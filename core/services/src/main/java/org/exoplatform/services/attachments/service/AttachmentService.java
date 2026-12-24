@@ -83,6 +83,10 @@ public interface AttachmentService {
    *           {@link org.exoplatform.services.attachments.plugin.AttachmentACLPlugin#readsWithoutAdministrators}
    *           answers true, when the user reads it only through the platform
    *           administrators' entry
+   * @throws io.meeds.social.space.security.exception.ActivityAttachmentRefusedException
+   *           when the attachment's space keeps its documents inside and the
+   *           entity does not lie in that space alone, as the entity type's
+   *           plugin names its spaces: nothing is linked
    */
   Attachment linkAttachmentToEntity(long userIdentityId,
                                     long entityId,
@@ -103,6 +107,11 @@ public interface AttachmentService {
    *           {@link #linkAttachmentToEntity} decides it, before any removal or
    *           link
    * @throws IllegalAccessException when user is not allowed to access the entity
+   * @throws io.meeds.social.space.security.exception.ActivityAttachmentRefusedException
+   *           when the space of an attachment added to the list keeps its
+   *           documents inside and the entity does not lie in that space
+   *           alone, as {@link #linkAttachmentToEntity} decides it, before any
+   *           removal or link
    */
   void updateEntityAttachments(long userIdentityId,
                                long entityId,

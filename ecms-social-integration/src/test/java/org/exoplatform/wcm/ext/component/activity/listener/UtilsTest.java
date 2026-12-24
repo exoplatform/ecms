@@ -2,6 +2,9 @@ package org.exoplatform.wcm.ext.component.activity.listener;
 
 import static org.exoplatform.services.jcr.ext.ActivityTypeUtils.EXO_ACTIVITY_INFO;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.*;
 
@@ -34,6 +37,8 @@ import org.exoplatform.social.core.activity.model.ExoSocialActivity;
 import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.spi.SpaceService;
+
+import io.meeds.social.space.security.exception.ActivityAttachmentRefusedException;
 
 /**
  * Test class for org.exoplatform.wcm.ext.component.activity.listener.Utils
@@ -220,6 +225,85 @@ public class UtilsTest {
     } catch (Exception e) {
       fail();
     }
+  }
+
+  /**
+   * A system comment that social refuses on a document's activity lying
+   * outside the space keeping the document inside is not posted, and does not
+   * fail the document's event; any other comment is posted, and any other
+   * failure still fails the event (eXip 7.3.0.51, row #11). Mutants: the
+   * refusal rethrown, every failure swallowed.
+   */
+  @Test
+  public void testASystemCommentRefusedOutsideTheDocumentSpaceIsNotPosted() {
+    UTILS.when(() -> Utils.saveSystemComment(any(), any(), any())).thenCallRealMethod();
+    ExoSocialActivity activity = new ExoSocialActivityImpl();
+    activity.setId("1");
+    ExoSocialActivity comment = new ExoSocialActivityImpl();
+
+    assertTrue(Utils.saveSystemComment(activityManager, activity, comment));
+    verify(activityManager).saveComment(activity, comment);
+
+    doThrow(new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
+                                                   7L,
+                                                   "doc",
+                                                   ActivityAttachmentRefusedException.ATTACH_ACTION)).when(activityManager)
+                                                                                                    .saveComment(activity, comment);
+    assertFalse(Utils.saveSystemComment(activityManager, activity, comment));
+
+    doThrow(new IllegalStateException("unreadable")).when(activityManager).saveComment(activity, comment);
+    assertThrows(IllegalStateException.class, () -> Utils.saveSystemComment(activityManager, activity, comment));
+  }
+
+  /**
+   * A system comment on a document's existing activity, posted through
+   * postActivity and postFileActivity, goes through saveSystemComment: one
+   * posted while the document is not edited is posted, and a refused one
+   * leaves the event to end normally, the node not marked with a comment
+   * (eXip 7.3.0.51, row #11). canAddMixin is stubbed lenient: only the
+   * marking reads it, which a refused comment never reaches and only the
+   * mutant answering a refusal as stored does. Mutants: a call site reverted
+   * to saveComment, the editing check asked first, a refusal answered as
+   * stored.
+   */
+  @Test
+  public void testASystemCommentOnAnExistingActivityGoesThroughTheRefusalCheck() throws Exception {
+    UTILS.when(() -> Utils.postActivity(any(), nullable(String.class), anyBoolean(), anyBoolean(), nullable(String.class), nullable(String.class)))
+         .thenCallRealMethod();
+    UTILS.when(() -> Utils.saveSystemComment(any(), any(), any())).thenCallRealMethod();
+    ExoSocialActivity comment = new ExoSocialActivityImpl();
+    comment.setTemplateParams(new java.util.HashMap<>());
+    UTILS.when(() -> Utils.createActivity(any(), nullable(String.class), any(), nullable(String.class), nullable(String.class), anyBoolean(), nullable(String.class), nullable(String.class)))
+         .thenReturn(comment);
+    ExoSocialActivity documentActivity = new ExoSocialActivityImpl();
+    documentActivity.setId("444");
+    when(activityManager.getActivity("444")).thenReturn(documentActivity);
+    when(activityManager.isActivityTypeEnabled(nullable(String.class))).thenReturn(true);
+    ExtendedNode node = mock(ExtendedNode.class);
+    when(node.isNodeType(EXO_ACTIVITY_INFO)).thenReturn(true);
+    Property activityId = mock(Property.class);
+    when(activityId.getString()).thenReturn("444");
+    when(node.getProperty(ActivityTypeUtils.EXO_ACTIVITY_ID)).thenReturn(activityId);
+
+    // not edited: posted, the node not marked
+    Utils.postFileActivity(node, "message", false, true, "", "");
+    Utils.postActivity(node, "message", false, true, "", "");
+    verify(activityManager, times(2)).saveComment(documentActivity, comment);
+
+    // refused while edited: the event ends normally, the node not marked
+    when(activityCommonService.isEditing(node)).thenReturn(true);
+    lenient().when(node.canAddMixin("exo:activityComment")).thenReturn(true);
+    when(node.isNodeType("exo:activityComment")).thenReturn(true);
+    doThrow(new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
+                                                   7L,
+                                                   "doc",
+                                                   ActivityAttachmentRefusedException.ATTACH_ACTION)).when(activityManager)
+                                                                                                    .saveComment(documentActivity, comment);
+    Utils.postFileActivity(node, "message", false, true, "", "");
+    Utils.postActivity(node, "message", false, true, "", "");
+    verify(activityManager, times(4)).saveComment(documentActivity, comment);
+    // the comment's id is null here: nullable, as anyString() would match no call
+    verify(node, never()).setProperty(anyString(), nullable(String.class));
   }
 
 }

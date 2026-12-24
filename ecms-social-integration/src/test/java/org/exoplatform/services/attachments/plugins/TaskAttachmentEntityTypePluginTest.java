@@ -20,6 +20,8 @@ import static org.mockito.Mockito.lenient;
 import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.social.core.space.model.Space;
+import org.exoplatform.social.core.space.spi.SpaceService;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 import junit.framework.TestCase;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
@@ -45,6 +47,7 @@ import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.nodetype.NodeType;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -60,6 +63,7 @@ import static org.exoplatform.services.wcm.core.NodetypeConstant.NT_FOLDER;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -415,6 +419,113 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
 
     verify(unresolved.node).setPermission(eq("unknown"), aryEq(new String[] { PermissionType.READ }));
   }
+
+  /**
+   * A task lies in the spaces its project's participators and managers name by
+   * their space group; a user the project names who is not a committed member
+   * of the one space named, or a group that is no space's, makes it lie in no
+   * space alone, as D-44 rules for a process (eXip 7.3.0.51). A personal
+   * project lies in none, and a task, or a membership, that cannot be read
+   * lies in none. The task's creator, assignee and coworkers count too.
+   * Mutants: every participator group looked up as a space, the managers left
+   * out, the task's creator, assignee and coworkers left out, the users'
+   * membership not read, a group that is no space's ignored, the read failure
+   * rethrown.
+   */
+  public void testATaskLiesInTheSpacesOfItsProjectsSpaceGroups() throws Exception {
+    TaskService taskService = mock(TaskService.class);
+    ProjectService projectService = mock(ProjectService.class);
+    SpaceService spaceService = mock(SpaceService.class);
+    SpaceSecurityService spaceSecurityService = mock(SpaceSecurityService.class);
+    Space alpha = new Space();
+    alpha.setId(11L);
+    Space beta = new Space();
+    beta.setId(12L);
+    when(spaceService.getSpaceByGroupId("/spaces/alpha")).thenReturn(alpha);
+    when(spaceService.getSpaceByGroupId("/spaces/beta")).thenReturn(beta);
+    when(spaceSecurityService.getCommittedMembers(eq(11L), anyCollection())).thenAnswer(invocation -> {
+      Collection<String> users = invocation.getArgument(1);
+      return users.contains("john") ? Set.of("john") : Set.of();
+    });
+    TaskDto task = new TaskDto();
+    task.setId(7);
+    ProjectDto project = new ProjectDto();
+    project.setId(3);
+    StatusDto status = new StatusDto();
+    status.setProject(project);
+    task.setStatus(status);
+    when(taskService.getTask(7)).thenReturn(task);
+    when(taskService.getTask(8)).thenThrow(new IllegalStateException("gone"));
+    TaskAttachmentEntityTypePlugin plugin = new TaskAttachmentEntityTypePlugin(taskService,
+                                                                               projectService,
+                                                                               null,
+                                                                               null,
+                                                                               null,
+                                                                               null,
+                                                                               null) {
+      @Override
+      protected SpaceService getSpaceService() {
+        return spaceService;
+      }
+
+      @Override
+      protected SpaceSecurityService getSpaceSecurityService() {
+        return spaceSecurityService;
+      }
+    };
+    long outside = TaskAttachmentEntityTypePlugin.OUTSIDE_SPACES;
+
+    // the space's groups and a member of it
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("manager:/spaces/alpha", "member:/spaces/alpha", "john")));
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+
+    // a user who is not a member
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha", "john", "mary")));
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+
+    // a group that is no space's, never looked up as one
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha", "*:/platform/users")));
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    verify(spaceService, never()).getSpaceByGroupId("/platform/users");
+
+    // two spaces
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("*:/spaces/alpha", "*:/spaces/beta")));
+    assertEquals(Set.of(11L, 12L), plugin.getEntitySpaceIds(7));
+
+    // a manager's space
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha")));
+    when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("manager:/spaces/beta")));
+    assertEquals(Set.of(11L, 12L), plugin.getEntitySpaceIds(7));
+    when(projectService.getManager(3L)).thenReturn(Set.of());
+
+    // the task's own users: its creator, its assignee, a coworker
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha")));
+    task.setCreatedBy("john");
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+    task.setCreatedBy("mary");
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    task.setCreatedBy("john");
+    task.setAssignee("mary");
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    task.setAssignee(null);
+    when(taskService.getCoworker(7)).thenReturn(Set.of("mary"));
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    when(taskService.getCoworker(7)).thenReturn(Set.of());
+    task.setCreatedBy(null);
+
+    // a personal project
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("john", "mary")));
+    assertEquals(Set.of(), plugin.getEntitySpaceIds(7));
+
+    // a membership that cannot be read
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha", "john")));
+    doThrow(new IllegalStateException("database")).when(spaceSecurityService).getCommittedMembers(eq(11L), anyCollection());
+    assertEquals(Set.of(), plugin.getEntitySpaceIds(7));
+
+    // a task that cannot be read
+    assertEquals(Set.of(), plugin.getEntitySpaceIds(8));
+  }
+
 
   /**
    * A task of project 3 whose attachment "file-id" sits in a personal drive,

@@ -19,6 +19,9 @@ package org.exoplatform.services.cms.documents.security;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Predicate;
 
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
@@ -33,13 +36,19 @@ import org.exoplatform.social.core.space.model.Space;
 import io.meeds.social.space.security.SpaceSecurityAudit;
 import io.meeds.social.space.security.model.SpaceSecuritySettings;
 import io.meeds.social.space.security.service.SpaceSecurityService;
+import io.meeds.social.space.security.util.SpaceAccessClassifier;
 
 /**
  * One operation's decisions on the grants the platform writes on a user's
  * behalf: an activity shared or posted in another space, a news published, a
  * document attached to a task. Each space's settings, and whether the actor
  * may manage its documents' access, are read once for the operation, from the
- * committed rows. A grant whose decision cannot be read is skipped.
+ * committed rows. "Limit Access Management" refuses every grant of an actor who
+ * may not manage the documents' access; "Keep documents inside the space"
+ * refuses, whoever the actor, a grant to a target outside the document's
+ * space, as {@link SpaceAccessClassifier} tells it from the committed members,
+ * and so a shortcut given to a target that already reads the document. A grant
+ * whose decision cannot be read is skipped.
  */
 public class DocumentGrantOperation {
 
@@ -65,7 +74,11 @@ public class DocumentGrantOperation {
 
   private final String                 source;
 
-  private final Map<Long, Boolean>     grantAllowedBySpace   = new HashMap<>();
+  private final Map<Long, Predicate<String>> grantRuleBySpace = new HashMap<>();
+
+  private final Map<Long, Predicate<String>> keptInsideRuleBySpace = new HashMap<>();
+
+  private final Map<Long, SpaceSecuritySettings> settingsBySpace = new HashMap<>();
 
   DocumentGrantOperation(DocumentSpaceGuard guard, SpaceSecurityService spaceSecurityService, String actor, String source) {
     this.guard = guard;
@@ -82,22 +95,25 @@ public class DocumentGrantOperation {
    *         space refuses it, which is logged as a skipped grant
    */
   public boolean canGrant(Node document, String target) {
-    Space space;
-    String documentId = getDocumentId(document);
-    try {
-      space = guard.getDocumentSpace(document);
-    } catch (Exception e) {
-      LOG.warn("Grant of document {} to {} skipped: the document's space could not be read", documentId, target, e);
-      return false;
-    }
-    if (space == null) {
-      return true;
-    }
-    boolean allowed = grantAllowedBySpace.computeIfAbsent(space.getSpaceId(), spaceId -> isGrantAllowed(space));
-    if (!allowed) {
-      SpaceSecurityAudit.grantSkipped(space.getSpaceId(), documentId, target, source);
-    }
-    return allowed;
+    return decide(document, target, grantRuleBySpace, this::getGrantRule);
+  }
+
+  /**
+   * Decides the shortcut a share gives a target whose own READ entry the
+   * document holds ({@link #holdsRead}): no access is granted to it, so "Limit
+   * Access Management" does not decide it, but "Keep documents inside the
+   * space" keeps the document's shortcut out of a target outside the
+   * document's space (eXip 7.3.0.51, row #10).
+   *
+   * @param document the document the shortcut leads to
+   * @param target the identity the shortcut is given to, as written on the
+   *          access list
+   * @return true when the shortcut may be given; false when the document's
+   *         space keeps its documents inside and the target lies outside it,
+   *         or when that cannot be read, which is logged as a skipped grant
+   */
+  public boolean canShareToReader(Node document, String target) {
+    return decide(document, target, keptInsideRuleBySpace, this::getKeptInsideRule);
   }
 
   /**
@@ -122,16 +138,100 @@ public class DocumentGrantOperation {
     }
   }
 
-  private boolean isGrantAllowed(Space space) {
+  /**
+   * @param space the document's space
+   * @param document the document, whose workspace holds the space's drive
+   * @return which targets the space lets this operation grant a document of
+   *         its own to
+   */
+  private Predicate<String> getGrantRule(Space space, Node document) {
+    SpaceSecuritySettings settings = getSettings(space);
+    if (settings == null) {
+      return target -> false;
+    }
+    if (settings.isLimitAccessManagementOn()
+        && (actor == null || !spaceSecurityService.canManageDocumentsAccess(space, settings, actor))) {
+      return target -> false;
+    }
+    return keptInsideRuleBySpace.computeIfAbsent(space.getSpaceId(), spaceId -> getKeptInsideRule(space, settings, document));
+  }
+
+  /**
+   * @return which targets "Keep documents inside the space" lets the space
+   *         give a document of its own to, whatever the actor
+   */
+  private Predicate<String> getKeptInsideRule(Space space, Node document) {
+    SpaceSecuritySettings settings = getSettings(space);
+    return settings == null ? target -> false : getKeptInsideRule(space, settings, document);
+  }
+
+  private Predicate<String> getKeptInsideRule(Space space, SpaceSecuritySettings settings, Node document) {
+    if (!spaceSecurityService.isDocumentsKeptInside(settings)) {
+      return target -> true;
+    }
+    Map<String, Boolean> members = new HashMap<>();
+    Predicate<String> isMember = user -> members.computeIfAbsent(user, username -> isCommittedMember(space, username));
+    SpaceAccessClassifier classifier = new SpaceAccessClassifier(space.getGroupId(),
+                                                                 isMember,
+                                                                 guard.getDriveRootIdentities(space, document));
+    return target -> !classifier.isOutside(target);
+  }
+
+  /**
+   * @param space a space
+   * @param username a user named by a grant's target
+   * @return whether the user is enabled and holds a member or a manager row
+   *         of the space, read from the committed rows; false when it cannot be
+   *         read, so the grant is skipped
+   */
+  private boolean isCommittedMember(Space space, String username) {
+    try {
+      return spaceSecurityService.getCommittedMembers(space.getSpaceId(), Set.of(username)).contains(username);
+    } catch (RuntimeException e) {
+      LOG.warn("Grant to {} on documents of space {} skipped: its membership could not be read", username, space.getId(), e);
+      return false;
+    }
+  }
+
+  private boolean decide(Node document,
+                         String target,
+                         Map<Long, Predicate<String>> ruleBySpace,
+                         BiFunction<Space, Node, Predicate<String>> rule) {
+    Space space;
+    String documentId = getDocumentId(document);
+    try {
+      space = guard.getDocumentSpace(document);
+    } catch (Exception e) {
+      LOG.warn("Grant of document {} to {} skipped: the document's space could not be read", documentId, target, e);
+      return false;
+    }
+    if (space == null) {
+      return true;
+    }
+    boolean allowed = ruleBySpace.computeIfAbsent(space.getSpaceId(), spaceId -> rule.apply(space, document)).test(target);
+    if (!allowed) {
+      SpaceSecurityAudit.grantSkipped(space.getSpaceId(), documentId, target, source);
+    }
+    return allowed;
+  }
+
+  /**
+   * @return the space's committed settings; null when they cannot be read, so
+   *         the grant is skipped
+   */
+  private SpaceSecuritySettings getSettings(Space space) {
+    if (settingsBySpace.containsKey(space.getSpaceId())) {
+      return settingsBySpace.get(space.getSpaceId());
+    }
     SpaceSecuritySettings settings;
     try {
       settings = spaceSecurityService.getSettings(space.getSpaceId());
     } catch (Exception e) {
       LOG.warn("Grants on documents of space {} skipped: its settings could not be read", space.getId(), e);
-      return false;
+      settings = null;
     }
-    return !settings.isLimitAccessManagementOn()
-           || (actor != null && spaceSecurityService.canManageDocumentsAccess(space, settings, actor));
+    settingsBySpace.put(space.getSpaceId(), settings);
+    return settings;
   }
 
   private String getDocumentId(Node document) {

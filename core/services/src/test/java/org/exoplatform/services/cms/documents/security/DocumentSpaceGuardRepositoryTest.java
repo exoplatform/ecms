@@ -19,6 +19,7 @@ package org.exoplatform.services.cms.documents.security;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import javax.jcr.Node;
@@ -35,6 +36,7 @@ import org.exoplatform.services.jcr.ext.common.SessionProvider;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.security.IdentityConstants;
 import org.exoplatform.services.wcm.BaseWCMTestCase;
+import org.exoplatform.social.core.space.model.Space;
 
 /**
  * Pins on the repository what the guard reads and writes there: the restore
@@ -418,6 +420,30 @@ public class DocumentSpaceGuardRepositoryTest extends BaseWCMTestCase {
     }
     testNode.remove();
     session.save();
+  }
+
+  /**
+   * The identities of a space drive root's access list are read through a
+   * system session, for the "inside the space" test of a grant (eXip 7.3.0.51);
+   * a space with no drive has none. Mutants: the path of the space's group
+   * folder read instead of its drive's, an empty set answered.
+   */
+  public void testTheDriveRootIdentitiesAreReadFromTheSpaceDrive() throws Exception {
+    createDrive();
+    Node driveRoot = (Node) session.getItem(SPACE_DRIVE + "/Documents");
+    driveRoot.addMixin("exo:privilegeable");
+    ((ExtendedNode) driveRoot).setPermissions(Map.of("*:/spaces/guardbin",
+                                                     PermissionType.ALL,
+                                                     "*:/platform/administrators",
+                                                     PermissionType.ALL));
+    session.save();
+    Space space = new Space();
+    space.setGroupId("/spaces/guardbin");
+    Space spaceWithNoDrive = new Space();
+    spaceWithNoDrive.setGroupId("/spaces/guardnodrive");
+
+    assertEquals(Set.of("*:/spaces/guardbin", "*:/platform/administrators"), guard.getDriveRootIdentities(space, driveRoot));
+    assertEquals(Set.of(), guard.getDriveRootIdentities(spaceWithNoDrive, driveRoot));
   }
 
   /**

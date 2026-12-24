@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
@@ -106,6 +107,8 @@ public class DocumentSpaceGuard {
   private static final String  QUARANTINE_ROOT  = "/Quarantine";
 
   private static final String  PERSONAL_DRIVE_FOLDER = "Private";
+
+  private static final String  SPACE_DRIVE_FOLDER    = "Documents";
 
   private final SpaceService   spaceService;
 
@@ -580,6 +583,34 @@ public class DocumentSpaceGuard {
       accessList.computeIfAbsent(entry.getIdentity(), identity -> new ArrayList<>()).add(entry.getPermission());
     }
     return accessList;
+  }
+
+  /**
+   * @param space a space
+   * @param document a node of the workspace that holds the space's drive
+   * @return the identities of the access list of the space's drive root, read
+   *         through a system session; empty when it cannot be read, so that no
+   *         identity is taken inside the space on its strength
+   */
+  public Set<String> getDriveRootIdentities(Space space, Node document) {
+    SessionProvider systemProvider = SessionProvider.createSystemProvider();
+    try {
+      Session session = systemProvider.getSession(document.getSession().getWorkspace().getName(),
+                                                  repositoryService.getCurrentRepository());
+      String driveRootPath = getDriveRoot(space) + "/" + SPACE_DRIVE_FOLDER;
+      if (!session.itemExists(driveRootPath)) {
+        return Set.of();
+      }
+      Map<String, List<String>> accessList = getAccessList((Node) session.getItem(driveRootPath));
+      return accessList == null ? Set.of() : Set.copyOf(accessList.keySet());
+    } catch (Exception e) {
+      LOG.warn("The access list of the drive of space {} could not be read: none of its identities is taken inside",
+               space.getId(),
+               e);
+      return Set.of();
+    } finally {
+      systemProvider.close();
+    }
   }
 
   /**

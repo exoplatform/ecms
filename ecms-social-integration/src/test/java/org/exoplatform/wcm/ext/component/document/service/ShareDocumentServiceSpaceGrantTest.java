@@ -22,6 +22,7 @@ import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -34,6 +35,7 @@ import static org.mockito.Mockito.when;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import javax.jcr.Node;
 
@@ -47,6 +49,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
 import org.exoplatform.services.jcr.access.AccessControlEntry;
@@ -57,6 +60,7 @@ import org.exoplatform.services.jcr.core.ExtendedSession;
 import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.app.SessionProviderService;
 import org.exoplatform.services.jcr.ext.common.SessionProvider;
+import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.wcm.utils.WCMCoreUtils;
 import org.exoplatform.social.core.activity.model.ActivityStreamImpl;
 import org.exoplatform.social.core.activity.model.ExoSocialActivity;
@@ -66,6 +70,10 @@ import org.exoplatform.social.core.manager.ActivityManager;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+
+import io.meeds.social.space.security.SpaceSecurityAudit;
+import io.meeds.social.space.security.model.SpaceSecuritySettings;
+import io.meeds.social.space.security.service.SpaceSecurityService;
 
 /**
  * An activity shared to another space gives that space access to its
@@ -161,6 +169,46 @@ public class ShareDocumentServiceSpaceGrantTest {
     wcmCoreUtils.close();
   }
 
+  /**
+   * Under "Keep documents inside the space", the guard's own grant operation
+   * refuses the target space, a group outside the document's space: the
+   * activity is shared, the document is not published to the target, and the
+   * skipped grant is recorded (eXip 7.3.0.51, row #10). Mutant: the kept-inside
+   * rule removed from the grant operation publishes the document.
+   */
+  @Test
+  public void testADocumentKeptInsideIsNotGrantedToTheTargetSpace() throws Exception {
+    SpaceSecurityService spaceSecurityService = mock(SpaceSecurityService.class);
+    DocumentSpaceGuard documentSpaceGuard = spy(new DocumentSpaceGuard(spaceService,
+                                                                       spaceSecurityService,
+                                                                       mock(NodeHierarchyCreator.class),
+                                                                       linkManager,
+                                                                       mock(TrashService.class),
+                                                                       repositoryService));
+    Space documentSpace = new Space();
+    documentSpace.setId(5L);
+    documentSpace.setGroupId("/spaces/marketing");
+    doReturn(documentSpace).when(documentSpaceGuard).getDocumentSpace(document);
+    doReturn(Set.of()).when(documentSpaceGuard).getDriveRootIdentities(eq(documentSpace), any());
+    SpaceSecuritySettings settings = new SpaceSecuritySettings(false, true, true);
+    when(spaceSecurityService.getSettings(5L)).thenReturn(settings);
+    when(spaceSecurityService.isDocumentsKeptInside(settings)).thenReturn(true);
+    doReturn(documentSpaceGuard).when(shareDocumentService).getDocumentSpaceGuard();
+    // A target wrongly granted goes on to the publication and the trash's
+    // record: the trash is there so that case fails on the assertions below
+    wcmCoreUtils.when(() -> WCMCoreUtils.getService(TrashService.class)).thenReturn(mock(TrashService.class));
+
+    try (MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      shareDocumentService.shareDocumentActivityToSpace(sharedActivity);
+
+      audit.verify(() -> SpaceSecurityAudit.grantSkipped(eq(5L),
+                                                         any(),
+                                                         eq("*:" + TARGET_GROUP),
+                                                         eq(DocumentGrantOperation.SOURCE_ACTIVITY_SHARE)));
+    }
+    verify(shareDocumentService, never()).publishDocumentToSpace(anyString(), any(), anyString(), anyString(), anyBoolean());
+  }
+
   @Test
   public void testNoGrantWhenTheDocumentSpaceRefusesTheSharer() throws Exception {
     when(grantOperation.canGrant(document, "*:" + TARGET_GROUP)).thenReturn(false);
@@ -184,9 +232,10 @@ public class ShareDocumentServiceSpaceGrantTest {
 
   /**
    * A target space whose own READ entry the document holds is due no grant:
-   * nothing is decided for it, and the document is published to it. Mutant:
-   * deciding before reading the access list asks the space, which refuses,
-   * and publishes nothing.
+   * only "Keep documents inside the space" decides its shortcut, and a target
+   * it lets have one gets the document published to it. Mutant: deciding the
+   * grant before reading the access list asks the space, which refuses, and
+   * publishes nothing.
    */
   @Test
   public void testATargetSpaceThatAlreadyReadsTheDocumentNeedsNoDecision() throws Exception {
@@ -196,12 +245,36 @@ public class ShareDocumentServiceSpaceGrantTest {
                                                                  List.of(new AccessControlEntry("*:" + TARGET_GROUP,
                                                                                                 PermissionType.READ))));
     when(session.getNodeByIdentifier("documentId")).thenReturn(readDocument);
+    when(grantOperation.canShareToReader(readDocument, "*:" + TARGET_GROUP)).thenReturn(true);
     IllegalStateException published = new IllegalStateException("published");
     doThrow(published).when(shareDocumentService)
                       .publishDocumentToSpace(TARGET_GROUP, readDocument, "", PermissionType.READ, false);
 
     assertSame(published, assertThrows(IllegalStateException.class,
                                        () -> shareDocumentService.shareDocumentActivityToSpace(sharedActivity)));
+    verify(grantOperation, never()).canGrant(any(), anyString());
+  }
+
+  /**
+   * Under "Keep documents inside the space", a target outside the document's
+   * space that already reads it is given no shortcut either: the activity is
+   * shared, the document is not published to the target (eXip 7.3.0.51, row
+   * #10). Mutant: a target that reads the document published without a
+   * decision.
+   */
+  @Test
+  public void testATargetThatAlreadyReadsADocumentKeptInsideGetsNoShortcut() throws Exception {
+    ExtendedNode readDocument = mock(ExtendedNode.class);
+    when(readDocument.isNodeType("exo:privilegeable")).thenReturn(true);
+    when(readDocument.getACL()).thenReturn(new AccessControlList("root",
+                                                                 List.of(new AccessControlEntry("*:" + TARGET_GROUP,
+                                                                                                PermissionType.READ))));
+    when(session.getNodeByIdentifier("documentId")).thenReturn(readDocument);
+    when(grantOperation.canShareToReader(readDocument, "*:" + TARGET_GROUP)).thenReturn(false);
+
+    shareDocumentService.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(shareDocumentService, never()).publishDocumentToSpace(anyString(), any(), anyString(), anyString(), anyBoolean());
     verify(grantOperation, never()).canGrant(any(), anyString());
   }
 
