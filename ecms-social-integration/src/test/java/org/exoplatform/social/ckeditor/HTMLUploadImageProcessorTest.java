@@ -37,6 +37,7 @@ import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefused
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.resources.ResourceBundleService;
 import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityConstants;
@@ -51,7 +52,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -101,7 +104,16 @@ public class HTMLUploadImageProcessorTest {
   @Mock
   private DocumentSpaceGuard guard;
 
+  @Mock
+  private ResourceBundleService resourceBundleService;
+
+  private String exporterLanguage = "en";
+
+  private RuntimeException languageFailure;
+
   private static final Pattern EXPORT_MARKER = Pattern.compile("//-(.+?)-//");
+
+  private static final String  KEPT_INSIDE_TEXT = "Image not included: its space keeps its documents inside.";
 
   private static final String  DRAWN_NAME    = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
@@ -350,6 +362,8 @@ public class HTMLUploadImageProcessorTest {
     // Then
     assertTrue(processedContent,
                processedContent.matches("<p><img src=\"" + refusedAddress + "\" /> and <img src=\"//-" + DRAWN_NAME + "_image\\.png-//\" /></p>"));
+    // the text is for an image its space keeps inside, never for one the exporter cannot read
+    verifyNoInteractions(resourceBundleService);
     assertEquals(1, exportedFileNames(processedContent).size());
     assertEquals("readable data", Files.readString(exportedFile(processedContent, 0)));
   }
@@ -410,6 +424,7 @@ public class HTMLUploadImageProcessorTest {
                                                            7L,
                                                            "protected-id",
                                                            DocumentSpaceGuard.DOWNLOAD_ACTION));
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.ENGLISH)).thenReturn(KEPT_INSIDE_TEXT);
     ConversationState.setCurrent(new ConversationState(new Identity("mary")));
 
     // When
@@ -423,10 +438,230 @@ public class HTMLUploadImageProcessorTest {
       audit.verifyNoMoreInteractions();
     }
     assertTrue(processedContent,
-               processedContent.matches("<p><img src=\"" + protectedAddress + "\" /> and <img src=\"//-" + DRAWN_NAME + "_free\\.png-//\" /></p>"));
+               processedContent.matches("<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT.replace(".", "\\.") + "</span> and <img src=\"//-" + DRAWN_NAME
+                   + "_free\\.png-//\" /></p>"));
     assertEquals(1, exportedFileNames(processedContent).size());
     assertEquals("free data", Files.readString(exportedFile(processedContent, 0)));
     verify(protectedImage, never()).getNode("jcr:content");
+  }
+
+  /**
+   * The text that takes the place of an image its space keeps inside is read in
+   * the exporter's language, HTML-escaped, and replaces each element naming the
+   * image, an address with a host, a query or single quotes included, and an
+   * attribute holding a '>' before or after it. Mutants: the language ignored
+   * (English read); the escaping removed; the query left out of the element's
+   * address; the element ended at any '>'.
+   */
+  @Test
+  public void shouldWriteTheKeptInsideTextInTheExportersLanguageInPlaceOfEachElementOfTheImage() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
+    exporterLanguage = "fr";
+    String content = "<p><img alt=\"a > b\" src=\"https://host/portal/rest/images/repository/collaboration/aaa111?version=2\"></p>"
+        + "<p><img src='/portal/rest/images/repository/collaboration/aaa111' title='c > d' /></p>";
+    stubExportContext();
+    stubKeptInsideImage("aaa111");
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.forLanguageTag("fr")))
+        .thenReturn("Image non incluse : <son espace> & \"elle\"");
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    String text = "<span class=\"kept-inside-image\">Image non incluse : &lt;son espace&gt; &amp; &quot;elle&quot;</span>";
+    assertEquals("<p>" + text + "</p><p>" + text + "</p>", processedContent);
+    verify(resourceBundleService, never()).getSharedString(anyString(), eq(Locale.ENGLISH));
+  }
+
+  /**
+   * The exporter's language as the platform's locale policy gives it, a
+   * country part included ({@code pt_BR}), is read as that locale. Mutant: the
+   * '_' kept, which reads the root locale.
+   */
+  @Test
+  public void shouldWriteTheKeptInsideTextInTheExportersLanguageWithItsCountry() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
+    exporterLanguage = "pt_BR";
+    String content = "<p><img src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>";
+    stubExportContext();
+    stubKeptInsideImage("aaa111");
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.forLanguageTag("pt-BR")))
+        .thenReturn("Imagem nao incluida");
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals("<p><span class=\"kept-inside-image\">Imagem nao incluida</span></p>", processedContent);
+  }
+
+  /**
+   * No text, a translation included, forms an export marker the notes export
+   * would read as the name of a file to ship: its '/' is escaped. Mutant: the
+   * '/' left as it is.
+   */
+  @Test
+  public void shouldWriteNoExportMarkerWhateverTheKeptInsideText() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
+    String content = "<p><img src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>";
+    stubExportContext();
+    stubKeptInsideImage("aaa111");
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.ENGLISH)).thenReturn("See //-notes.txt-// instead");
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals("<p><span class=\"kept-inside-image\">See &#47;&#47;-notes.txt-&#47;&#47; instead</span></p>", processedContent);
+    assertTrue(exportedFileNames(processedContent).isEmpty());
+  }
+
+  /**
+   * Each image its space keeps inside is replaced, two of them included, and an
+   * exported image beside them keeps its marker. Mutant: the replacement stops
+   * after the first image.
+   */
+  @Test
+  public void shouldWriteTheKeptInsideTextInPlaceOfEachKeptInsideImage() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
+    String content = "<p><img src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>"
+        + "<p><img src=\"/portal/rest/images/repository/collaboration/bbb222\" /></p>"
+        + "<p><img src=\"/portal/rest/images/repository/collaboration/ccc333\" /></p>";
+    stubExportContext();
+    stubKeptInsideImage("aaa111");
+    stubKeptInsideImage("ccc333");
+    Node freeImage = imageNode("free.png", "free data");
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("bbb222"))).thenReturn(freeImage);
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.ENGLISH)).thenReturn(KEPT_INSIDE_TEXT);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    String text = "<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT.replace(".", "\\.") + "</span></p>";
+    assertTrue(processedContent,
+               processedContent.matches(text + "<p><img src=\"//-" + DRAWN_NAME + "_free\\.png-//\" /></p>" + text));
+    assertEquals("free data", Files.readString(exportedFile(processedContent, 0)));
+  }
+
+  /**
+   * The bundle the platform ships holds the text under the key the processor
+   * reads, in the PO's words. Mutant: either spelling of the key changed.
+   */
+  @Test
+  public void shouldShipTheKeptInsideTextUnderTheKeyTheProcessorReads() throws Exception {
+    Properties bundle = new Properties();
+    try (InputStream file = getClass().getResourceAsStream("/locale/extension/SocialIntegration_en.properties")) {
+      assertNotNull(file);
+      bundle.load(file);
+    }
+    assertEquals(KEPT_INSIDE_TEXT, bundle.getProperty(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY));
+  }
+
+  /**
+   * A language whose text cannot be read, its read throwing, gives the English
+   * text, and so does a language read that throws. A language that lacks the
+   * text gets the English one from the portal's shared bundles, in the same
+   * read. Mutants: no second read in English (the address kept); a failed
+   * language read giving no text.
+   */
+  @Test
+  public void shouldWriteTheKeptInsideTextInEnglishWhenTheExportersLanguageCannotBeRead() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
+    exporterLanguage = "it";
+    String content = "<p><img src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>";
+    stubExportContext();
+    stubKeptInsideImage("aaa111");
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.forLanguageTag("it")))
+        .thenThrow(new IllegalStateException("the bundle cannot be read"));
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.ENGLISH)).thenReturn(KEPT_INSIDE_TEXT);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals("<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT + "</span></p>", processedContent);
+
+    // When the language read throws
+    languageFailure = new IllegalStateException("the user's settings cannot be read");
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals("<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT + "</span></p>", processedContent);
+  }
+
+  /**
+   * With no text to read, its English read failing too, an image its space
+   * keeps inside keeps its address, and the export goes on, a failed language
+   * read that throws included. Mutants: the failure of the language's read, or
+   * of the English one, let out of the export.
+   */
+  @Test
+  public void shouldKeepTheAddressOfAKeptInsideImageWhenNoTextCanBeRead() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
+    String address = "/portal/rest/images/repository/collaboration/aaa111";
+    String content = "<p><img src=\"" + address + "\" /></p>";
+    stubExportContext();
+    stubKeptInsideImage("aaa111");
+    exporterLanguage = "it";
+    when(resourceBundleService.getSharedString(eq(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY), any(Locale.class)))
+        .thenThrow(new IllegalStateException("the bundle cannot be read"));
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals(content, processedContent);
+    verify(resourceBundleService).getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.ENGLISH);
+
+    // When the language read throws
+    languageFailure = new IllegalStateException("the user's settings cannot be read");
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals(content, processedContent);
   }
 
   @Test
@@ -447,6 +682,7 @@ public class HTMLUploadImageProcessorTest {
                                                            7L,
                                                            "image-id",
                                                            DocumentSpaceGuard.DOWNLOAD_ACTION));
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.ENGLISH)).thenReturn(KEPT_INSIDE_TEXT);
     ConversationState.setCurrent(new ConversationState(new Identity("mary")));
 
     // When
@@ -461,7 +697,7 @@ public class HTMLUploadImageProcessorTest {
       // Then
       audit.verify(() -> SpaceSecurityAudit.actionRefused(7L, "image-id", "download", "mary", "notesExport"), times(1));
     }
-    assertEquals(content, whileKeptInside);
+    assertEquals("<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT + "</span></p>", whileKeptInside);
     assertTrue(onceTurnedOff, onceTurnedOff.matches("<p><img src=\"//-" + DRAWN_NAME + "_image\\.png-//\" /></p>"));
     assertEquals("image data", Files.readString(exportedFile(onceTurnedOff, 0)));
   }
@@ -530,6 +766,8 @@ public class HTMLUploadImageProcessorTest {
     }
     assertTrue(processedContent,
                processedContent.matches("<p><img src=\"" + unreadAddress + "\" /> and <img src=\"//-" + DRAWN_NAME + "_free\\.png-//\" /></p>"));
+    // the text is for an image its space keeps inside, never for one whose space cannot be read
+    verifyNoInteractions(resourceBundleService);
     assertEquals("free data", Files.readString(exportedFile(processedContent, 0)));
     verify(unreadImage, never()).getNode("jcr:content");
   }
@@ -668,6 +906,24 @@ public class HTMLUploadImageProcessorTest {
     assertTrue(name, name.matches(DRAWN_NAME + "_" + nodeName.replace(".", "\\.")));
   }
 
+  /**
+   * The node of an image whose space keeps its documents inside, and the
+   * refusal the guard returns for it.
+   */
+  private Node stubKeptInsideImage(String identifier) throws Exception {
+    Node image = unreadImageNode(identifier + ".png", "kept data");
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq(identifier))).thenReturn(image);
+    Space space = new Space();
+    space.setId(7L);
+    when(guard.getKeptInsideSpace(same(image), anyMap())).thenReturn(space);
+    when(guard.newDownloadRefusal(space, image, DocumentSpaceGuard.DOWNLOAD_ACTION))
+        .thenReturn(new DocumentKeptInsideRefusedException(DocumentSpaceGuard.KEPT_INSIDE_DOWNLOAD,
+                                                           7L,
+                                                           identifier,
+                                                           DocumentSpaceGuard.DOWNLOAD_ACTION));
+    return image;
+  }
+
   private HTMLUploadImageProcessorImpl exportProcessor() {
     return new HTMLUploadImageProcessorImpl(portalContainer,
                                             uploadService,
@@ -679,6 +935,19 @@ public class HTMLUploadImageProcessorTest {
       @Override
       protected DocumentSpaceGuard getDocumentSpaceGuard() {
         return guard;
+      }
+
+      @Override
+      protected ResourceBundleService getResourceBundleService() {
+        return resourceBundleService;
+      }
+
+      @Override
+      protected String getUserLanguage(String userId) {
+        if (languageFailure != null) {
+          throw languageFailure;
+        }
+        return exporterLanguage;
       }
     };
   }
