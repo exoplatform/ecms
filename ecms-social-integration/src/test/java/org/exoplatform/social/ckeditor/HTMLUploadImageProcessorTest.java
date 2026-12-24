@@ -438,28 +438,30 @@ public class HTMLUploadImageProcessorTest {
       audit.verifyNoMoreInteractions();
     }
     assertTrue(processedContent,
-               processedContent.matches("<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT.replace(".", "\\.") + "</span> and <img src=\"//-" + DRAWN_NAME
-                   + "_free\\.png-//\" /></p>"));
+               processedContent.matches(Pattern.quote("<p><img alt=\"" + KEPT_INSIDE_TEXT + "\" src=\"" + protectedAddress + "\" /> and <img src=\"//-")
+                   + DRAWN_NAME + "_free\\.png-//\" /></p>"));
     assertEquals(1, exportedFileNames(processedContent).size());
     assertEquals("free data", Files.readString(exportedFile(processedContent, 0)));
     verify(protectedImage, never()).getNode("jcr:content");
   }
 
   /**
-   * The text that takes the place of an image its space keeps inside is read in
-   * the exporter's language, HTML-escaped, and replaces each element naming the
-   * image, an address with a host, a query or single quotes included, and an
-   * attribute holding a '>' before or after it. Mutants: the language ignored
-   * (English read); the escaping removed; the query left out of the element's
-   * address; the element ended at any '>'.
+   * The alternative text of an image its space keeps inside is read in the
+   * exporter's language, HTML-escaped, and given to each element naming the
+   * image, an address with a host, with a query or without, or in single
+   * quotes included, and an attribute holding a '>' before or after it, each
+   * element keeping its address. Mutants: the language ignored (English read);
+   * the escaping removed; the query left out of the element's address; the
+   * address matched only as the whole source; the element ended at any '>'.
    */
   @Test
-  public void shouldWriteTheKeptInsideTextInTheExportersLanguageInPlaceOfEachElementOfTheImage() throws Exception {
+  public void shouldGiveTheKeptInsideTextInTheExportersLanguageToEachElementOfTheImage() throws Exception {
     // Given
     HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
     exporterLanguage = "fr";
     String content = "<p><img alt=\"a > b\" src=\"https://host/portal/rest/images/repository/collaboration/aaa111?version=2\"></p>"
-        + "<p><img src='/portal/rest/images/repository/collaboration/aaa111' title='c > d' /></p>";
+        + "<p><img src='/portal/rest/images/repository/collaboration/aaa111' title='c > d' /></p>"
+        + "<p><img src=\"https://host/portal/rest/images/repository/collaboration/aaa111\"></p>";
     stubExportContext();
     stubKeptInsideImage("aaa111");
     when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.forLanguageTag("fr")))
@@ -474,8 +476,10 @@ public class HTMLUploadImageProcessorTest {
     }
 
     // Then
-    String text = "<span class=\"kept-inside-image\">Image non incluse : &lt;son espace&gt; &amp; &quot;elle&quot;</span>";
-    assertEquals("<p>" + text + "</p><p>" + text + "</p>", processedContent);
+    String text = "Image non incluse : &lt;son espace&gt; &amp; &quot;elle&quot;";
+    assertEquals("<p><img alt=\"" + text + " a > b\" src=\"https://host/portal/rest/images/repository/collaboration/aaa111?version=2\"></p>"
+        + "<p><img alt=\"" + text + "\" src='/portal/rest/images/repository/collaboration/aaa111' title='c > d' /></p>"
+        + "<p><img alt=\"" + text + "\" src=\"https://host/portal/rest/images/repository/collaboration/aaa111\"></p>", processedContent);
     verify(resourceBundleService, never()).getSharedString(anyString(), eq(Locale.ENGLISH));
   }
 
@@ -504,7 +508,7 @@ public class HTMLUploadImageProcessorTest {
     }
 
     // Then
-    assertEquals("<p><span class=\"kept-inside-image\">Imagem nao incluida</span></p>", processedContent);
+    assertEquals("<p><img alt=\"Imagem nao incluida\" src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>", processedContent);
   }
 
   /**
@@ -530,17 +534,18 @@ public class HTMLUploadImageProcessorTest {
     }
 
     // Then
-    assertEquals("<p><span class=\"kept-inside-image\">See &#47;&#47;-notes.txt-&#47;&#47; instead</span></p>", processedContent);
+    assertEquals("<p><img alt=\"See &#47;&#47;-notes.txt-&#47;&#47; instead\" src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>",
+                 processedContent);
     assertTrue(exportedFileNames(processedContent).isEmpty());
   }
 
   /**
-   * Each image its space keeps inside is replaced, two of them included, and an
-   * exported image beside them keeps its marker. Mutant: the replacement stops
-   * after the first image.
+   * Each image its space keeps inside gets the text, two of them included, and
+   * an exported image beside them keeps its marker. Mutant: the text given to
+   * the first image only.
    */
   @Test
-  public void shouldWriteTheKeptInsideTextInPlaceOfEachKeptInsideImage() throws Exception {
+  public void shouldGiveTheKeptInsideTextToEachKeptInsideImage() throws Exception {
     // Given
     HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
     String content = "<p><img src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>"
@@ -562,9 +567,106 @@ public class HTMLUploadImageProcessorTest {
     }
 
     // Then
-    String text = "<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT.replace(".", "\\.") + "</span></p>";
     assertTrue(processedContent,
-               processedContent.matches(text + "<p><img src=\"//-" + DRAWN_NAME + "_free\\.png-//\" /></p>" + text));
+               processedContent.matches(Pattern.quote("<p><img alt=\"" + KEPT_INSIDE_TEXT + "\" src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>")
+                   + "<p><img src=\"//-" + DRAWN_NAME + "_free\\.png-//\" /></p>"
+                   + Pattern.quote("<p><img alt=\"" + KEPT_INSIDE_TEXT + "\" src=\"/portal/rest/images/repository/collaboration/ccc333\" /></p>")));
+    assertEquals("free data", Files.readString(exportedFile(processedContent, 0)));
+  }
+
+  /**
+   * The image's own alternative text follows the text, after a space, with its
+   * edges stripped, in its own double or single quotes, an unquoted one in
+   * double quotes; a blank one gives the text alone, and one that already
+   * starts with the text, an earlier export imported back, gets it again, as
+   * the rule says; an upper-case {@code ALT} is the alternative text. Mutants:
+   * the image's own text dropped; put before the text; a blank one kept; its
+   * edges kept; its single quotes rewritten as double ones; the text left out
+   * before an own text that starts with it; the {@code alt} name compared with
+   * its case.
+   */
+  @Test
+  public void shouldKeepTheImagesOwnAlternativeTextAfterTheKeptInsideText() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
+    String address = "/portal/rest/images/repository/collaboration/aaa111";
+    String content = "<p><img alt=\"A diagram\" src=\"" + address + "\" /></p>"
+        + "<p><img src='" + address + "' alt='Say \"cheese\"'></p>"
+        + "<p><img alt=Chart src=\"" + address + "\"></p>"
+        + "<p><img alt=\"  \" src=\"" + address + "\"/></p>"
+        + "<p><img ALT = \" Spaced \" src=\"" + address + "\"></p>"
+        + "<p><img alt=\"" + KEPT_INSIDE_TEXT + " A diagram\" src=\"" + address + "\"></p>";
+    stubExportContext();
+    stubKeptInsideImage("aaa111");
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.ENGLISH)).thenReturn(KEPT_INSIDE_TEXT);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertEquals("<p><img alt=\"" + KEPT_INSIDE_TEXT + " A diagram\" src=\"" + address + "\" /></p>"
+        + "<p><img src='" + address + "' alt='" + KEPT_INSIDE_TEXT + " Say \"cheese\"'></p>"
+        + "<p><img alt=\"" + KEPT_INSIDE_TEXT + " Chart\" src=\"" + address + "\"></p>"
+        + "<p><img alt=\"" + KEPT_INSIDE_TEXT + "\" src=\"" + address + "\"/></p>"
+        + "<p><img alt=\"" + KEPT_INSIDE_TEXT + " Spaced\" src=\"" + address + "\"></p>"
+        + "<p><img alt=\"" + KEPT_INSIDE_TEXT + " " + KEPT_INSIDE_TEXT + " A diagram\" src=\"" + address + "\"></p>", processedContent);
+    assertTrue(exportedFileNames(processedContent).isEmpty());
+  }
+
+  /**
+   * Only an image element's own {@code src} and {@code alt} attributes are read:
+   * a {@code data-src} naming the address does not make an image kept inside, a
+   * {@code data-alt} and an {@code alt=} inside another attribute's value are
+   * not its alternative text, an upper-case element and its upper-case
+   * {@code SRC} are read, only an element's first {@code src} and first
+   * {@code alt} count, an element with no {@code src} stays as it is, and a link
+   * to the address stays as it is. Mutants: the source or the alternative text
+   * found by a word-boundary search in the element; the alternative text found
+   * by a search of the element's text; the element matched, or the {@code src}
+   * name compared, with its case; an element with no source compared with the
+   * addresses; the last {@code src}, or the last {@code alt}, read instead of
+   * the first.
+   */
+  @Test
+  public void shouldReadOnlyTheImagesOwnSourceAndAlternativeText() throws Exception {
+    // Given
+    HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
+    String address = "/portal/rest/images/repository/collaboration/aaa111";
+    String content = "<p><img data-src=\"" + address + "\" src=\"/portal/rest/images/repository/collaboration/bbb222\" /></p>"
+        + "<p><img data-alt=\"x\" title=\"alt=y\" src=\"" + address + "\"></p>"
+        + "<p><IMG SRC=\"" + address + "\"/></p>"
+        + "<p><a href=\"" + address + "\">link</a></p>"
+        + "<p><img alt=\"x\" data-src=\"" + address + "\"></p>"
+        + "<p><img src=\"" + address + "\" src=\"https://elsewhere/x.png\"></p>"
+        + "<p><img alt=\"first\" alt=\"second\" src=\"" + address + "\"></p>";
+    stubExportContext();
+    stubKeptInsideImage("aaa111");
+    Node freeImage = imageNode("free.png", "free data");
+    when(wcmService.getReferencedContent(any(), eq("collaboration"), eq("bbb222"))).thenReturn(freeImage);
+    when(resourceBundleService.getSharedString(HTMLUploadImageProcessorImpl.KEPT_INSIDE_IMAGE_KEY, Locale.ENGLISH)).thenReturn(KEPT_INSIDE_TEXT);
+    ConversationState.setCurrent(new ConversationState(new Identity("mary")));
+
+    // When
+    String processedContent;
+    try (MockedConstruction<IdentitySessionProvider> providers = mockConstruction(IdentitySessionProvider.class);
+         MockedStatic<SpaceSecurityAudit> audit = mockStatic(SpaceSecurityAudit.class)) {
+      processedContent = imageProcessor.processImagesForExport(content);
+    }
+
+    // Then
+    assertTrue(processedContent,
+               processedContent.matches(Pattern.quote("<p><img data-src=\"" + address + "\" src=\"//-") + DRAWN_NAME + "_free\\.png-//\" /></p>"
+                   + Pattern.quote("<p><img alt=\"" + KEPT_INSIDE_TEXT + "\" data-alt=\"x\" title=\"alt=y\" src=\"" + address + "\"></p>"
+                       + "<p><IMG alt=\"" + KEPT_INSIDE_TEXT + "\" SRC=\"" + address + "\"/></p>"
+                       + "<p><a href=\"" + address + "\">link</a></p>"
+                       + "<p><img alt=\"x\" data-src=\"" + address + "\"></p>"
+                       + "<p><img alt=\"" + KEPT_INSIDE_TEXT + "\" src=\"" + address + "\" src=\"https://elsewhere/x.png\"></p>"
+                       + "<p><img alt=\"" + KEPT_INSIDE_TEXT + " first\" alt=\"second\" src=\"" + address + "\"></p>")));
     assertEquals("free data", Files.readString(exportedFile(processedContent, 0)));
   }
 
@@ -610,7 +712,7 @@ public class HTMLUploadImageProcessorTest {
     }
 
     // Then
-    assertEquals("<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT + "</span></p>", processedContent);
+    assertEquals("<p><img alt=\"" + KEPT_INSIDE_TEXT + "\" src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>", processedContent);
 
     // When the language read throws
     languageFailure = new IllegalStateException("the user's settings cannot be read");
@@ -620,21 +722,22 @@ public class HTMLUploadImageProcessorTest {
     }
 
     // Then
-    assertEquals("<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT + "</span></p>", processedContent);
+    assertEquals("<p><img alt=\"" + KEPT_INSIDE_TEXT + "\" src=\"/portal/rest/images/repository/collaboration/aaa111\" /></p>", processedContent);
   }
 
   /**
    * With no text to read, its English read failing too, an image its space
-   * keeps inside keeps its address, and the export goes on, a failed language
-   * read that throws included. Mutants: the failure of the language's read, or
-   * of the English one, let out of the export.
+   * keeps inside stays as it is, its address and its own alternative text
+   * included, and the export goes on, a failed language read that throws
+   * included. Mutants: the failure of the language's read, or of the English
+   * one, let out of the export; an alternative text written with no text.
    */
   @Test
   public void shouldKeepTheAddressOfAKeptInsideImageWhenNoTextCanBeRead() throws Exception {
     // Given
     HTMLUploadImageProcessorImpl imageProcessor = exportProcessor();
     String address = "/portal/rest/images/repository/collaboration/aaa111";
-    String content = "<p><img src=\"" + address + "\" /></p>";
+    String content = "<p><img alt=\"A diagram\" src=\"" + address + "\" /></p>";
     stubExportContext();
     stubKeptInsideImage("aaa111");
     exporterLanguage = "it";
@@ -697,7 +800,7 @@ public class HTMLUploadImageProcessorTest {
       // Then
       audit.verify(() -> SpaceSecurityAudit.actionRefused(7L, "image-id", "download", "mary", "notesExport"), times(1));
     }
-    assertEquals("<p><span class=\"kept-inside-image\">" + KEPT_INSIDE_TEXT + "</span></p>", whileKeptInside);
+    assertEquals("<p><img alt=\"" + KEPT_INSIDE_TEXT + "\" src=\"" + address + "\" /></p>", whileKeptInside);
     assertTrue(onceTurnedOff, onceTurnedOff.matches("<p><img src=\"//-" + DRAWN_NAME + "_image\\.png-//\" /></p>"));
     assertEquals("image data", Files.readString(exportedFile(onceTurnedOff, 0)));
   }

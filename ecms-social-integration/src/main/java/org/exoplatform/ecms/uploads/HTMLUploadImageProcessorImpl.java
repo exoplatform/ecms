@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -15,6 +16,7 @@ import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import org.exoplatform.commons.api.notification.plugin.NotificationPluginUtils;
@@ -59,8 +61,8 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
       + "(:[0-9]{1,5})?)?" + "((/?)|(/[0-9a-zA-Z_!~*'().;?:@&=+$,%#-]+)+/?)$";
 
   /**
-   * The key, in the SocialIntegration bundle, of the text that takes the place
-   * of an image a notes export leaves out because its space keeps its
+   * The key, in the SocialIntegration bundle, of the text a notes export gives
+   * as alternative text to an image it leaves out because its space keeps its
    * documents inside.
    */
   public static final String           KEPT_INSIDE_IMAGE_KEY        = "SocialIntegration.notesExport.imageKeptInside";
@@ -83,6 +85,20 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
 
   /** One character of a tag, or one quoted attribute value, which may hold a '>'. */
   private static final String          TAG_ATTRIBUTES               = "(?:\"[^\"]*\"|'[^']*'|[^'\">])";
+
+  /** An {@code <img>} element, its attributes in the group 1. */
+  private static final Pattern         IMAGE_ELEMENT                = Pattern.compile("<img\\b(" + TAG_ATTRIBUTES + "*)>",
+                                                                                      Pattern.CASE_INSENSITIVE);
+
+  /**
+   * One attribute of a tag, its name in the group 1, then its value when it has
+   * one: double-quoted in the group 2, single-quoted in the group 3, unquoted in
+   * the group 4. Read in turn, from the start of the attributes, each match
+   * takes its whole value, so that no name inside a value is read as an
+   * attribute.
+   */
+  private static final Pattern         TAG_ATTRIBUTE                =
+                                                     Pattern.compile("([^\\s\"'>/=]+)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+)))?");
 
   private static final int             MAX_EXTENSION_LENGTH         = 10;
 
@@ -560,9 +576,10 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
    * space cannot be read. An image of a space that keeps its documents inside
    * is left out too, its refusal logged with the channel
    * {@value #NOTES_EXPORT_CHANNEL}, and each {@code <img>} element naming it
-   * is replaced by a {@code <span class="kept-inside-image">} holding a text
-   * saying so, in the exporter's language ({@value #KEPT_INSIDE_IMAGE_KEY});
-   * when that text cannot be read, its address stays as it is.
+   * keeps its address and gets as its alternative text a text saying so, in
+   * the exporter's language ({@value #KEPT_INSIDE_IMAGE_KEY}), followed by the
+   * image's own alternative text when it has one; when that text cannot be
+   * read, the element stays as it is.
    * Each image is written to the temporary folder, shared by every export,
    * under a name of its own, {@code <random UUID>_<node name>}, created for
    * this call only; when the call fails, the files it wrote are deleted.
@@ -613,7 +630,7 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
         content_ = replaceUrl(content_, urlToReplaces);
       }
       if (!keptInsideUrls.isEmpty()) {
-        content_ = replaceKeptInsideImages(content_, keptInsideUrls, exporter.getUserId());
+        content_ = writeKeptInsideTexts(content_, keptInsideUrls, exporter.getUserId());
       }
       completed = true;
     } catch (Exception e) {
@@ -665,34 +682,85 @@ public class HTMLUploadImageProcessorImpl implements HTMLUploadImageProcessor {
   }
 
   /**
-   * Replaces each {@code <img>} element whose source is one of the addresses,
-   * with or without a host and a query, by the text saying that its space keeps
-   * its documents inside, HTML-escaped, its '/' included, so that no text forms
-   * an export marker {@code //-<file name>-//} for its caller to read; leaves the
-   * content as it is when that text cannot be read.
+   * Gives each {@code <img>} element whose source is one of the addresses, with
+   * or without a host and a query, the text saying that its space keeps its
+   * documents inside as its alternative text, followed by a space and the
+   * element's own alternative text when that one is not blank. The element's
+   * other attributes, its source included, stay as they are. The text is
+   * HTML-escaped, its '/' included, so that no text forms an export marker
+   * {@code //-<file name>-//} for its caller to read. Leaves the content as it
+   * is when that text cannot be read.
    */
-  private String replaceKeptInsideImages(String content, Set<String> urls, String exporter) {
+  private String writeKeptInsideTexts(String content, Set<String> urls, String exporter) {
     String text = getKeptInsideImageText(exporter);
     if (StringUtils.isBlank(text)) {
       return content;
     }
-    String replacement = "<span class=\"kept-inside-image\">" + StringUtils.replaceEach(text,
-                                                            new String[] { "&", "<", ">", "\"", "'", "/" },
-                                                            new String[] { "&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&#47;" })
-        + "</span>";
-    for (String url : urls) {
-      // an attribute value may hold a '>': the element ends at the first one
-      // outside quotes
-      Pattern image = Pattern.compile("<img\\b" + TAG_ATTRIBUTES + "*?\\bsrc\\s*=\\s*([\"'])[^\"']*" + Pattern.quote(url)
-          + "(?:\\?[^\"']*)?\\1" + TAG_ATTRIBUTES + "*>", Pattern.CASE_INSENSITIVE);
-      content = image.matcher(content).replaceAll(Matcher.quoteReplacement(replacement));
+    String escapedText = StringUtils.replaceEach(text,
+                                                 new String[] { "&", "<", ">", "\"", "'", "/" },
+                                                 new String[] { "&amp;", "&lt;", "&gt;", "&quot;", "&#39;", "&#47;" });
+    Matcher image = IMAGE_ELEMENT.matcher(content);
+    StringBuilder result = new StringBuilder();
+    while (image.find()) {
+      image.appendReplacement(result, Matcher.quoteReplacement(withKeptInsideText(image, urls, escapedText)));
     }
-    return content;
+    image.appendTail(result);
+    return result.toString();
   }
 
   /**
-   * @return the text that takes the place of an image whose space keeps its
-   *         documents inside, in the language the platform's locale policy
+   * @return the image element with the text at the start of its alternative
+   *         text, in its own double or single quotes, an unquoted one written
+   *         in double quotes, when its source, its first {@code src}
+   *         attribute, is one of the addresses; else the element as it is
+   */
+  private String withKeptInsideText(Matcher image, Set<String> urls, String text) {
+    String element = image.group();
+    int attributesStart = image.start(1) - image.start();
+    Matcher attribute = TAG_ATTRIBUTE.matcher(image.group(1));
+    String source = null;
+    MatchResult alternativeText = null;
+    while (attribute.find()) {
+      String name = attribute.group(1);
+      if (source == null && "src".equalsIgnoreCase(name)) {
+        source = StringUtils.defaultString(getAttributeValue(attribute));
+      } else if (alternativeText == null && "alt".equalsIgnoreCase(name)) {
+        alternativeText = attribute.toMatchResult();
+      }
+    }
+    String imageSource = source;
+    if (imageSource == null || urls.stream().noneMatch(url -> isAddress(imageSource, url))) {
+      return element;
+    }
+    if (alternativeText == null) {
+      return element.substring(0, attributesStart) + " alt=\"" + text + "\"" + element.substring(attributesStart);
+    }
+    String ownText = StringUtils.strip(getAttributeValue(alternativeText));
+    char quote = alternativeText.group(3) == null ? '"' : '\'';
+    String value = StringUtils.isBlank(ownText) ? text : text + " " + ownText;
+    return element.substring(0, attributesStart + alternativeText.start()) + "alt=" + quote + value + quote
+        + element.substring(attributesStart + alternativeText.end());
+  }
+
+  /**
+   * @return the value of an attribute read by {@link #TAG_ATTRIBUTE}, without
+   *         its quotes; null when it has none
+   */
+  private static String getAttributeValue(MatchResult attribute) {
+    return ObjectUtils.firstNonNull(attribute.group(2), attribute.group(3), attribute.group(4));
+  }
+
+  /**
+   * @return whether the source is the address, after a host or not, with a
+   *         query or not
+   */
+  private static boolean isAddress(String source, String url) {
+    return source.endsWith(url) || source.contains(url + "?");
+  }
+
+  /**
+   * @return the alternative text of an image whose space keeps its documents
+   *         inside, in the language the platform's locale policy
    *         gives the exporter, else in English: the portal's shared bundles,
    *         SocialIntegration among them, answer the English text for a
    *         language that lacks it, and a read that throws is made again in
