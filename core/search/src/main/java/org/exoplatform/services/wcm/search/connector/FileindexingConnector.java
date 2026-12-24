@@ -61,9 +61,9 @@ public class FileindexingConnector extends ElasticIndexingServiceConnector {
   public static final String   TYPE                           = "file";
 
   /**
-   * The creation date the Documents application shows: {@code exo:dateCreated},
-   * which an import or a WebDAV PROPPATCH may set, then {@code jcr:created},
-   * which keeps the date the node was added.
+   * The creation date indexed: {@code exo:dateCreated}, the one the Documents
+   * application shows, which an import or a WebDAV PROPPATCH may set, else
+   * {@code jcr:created}, the date the node was added.
    */
   static final List<String>    CREATED_DATE_PROPERTIES        = List.of("exo:dateCreated", "jcr:created");
 

@@ -32,8 +32,9 @@ import org.exoplatform.services.wcm.search.base.BaseSearchTest;
 
 /**
  * The dates the file connector indexes, read from a file of the test
- * repository: the creation and modification dates the Documents application
- * shows, never {@code exo:lastModifiedDate} while a content date exists.
+ * repository: {@code exo:dateCreated}, else {@code jcr:created}, and the
+ * modification date the Documents application shows, never
+ * {@code exo:lastModifiedDate} while a content date exists.
  */
 public class FileindexingConnectorCreateTest extends BaseSearchTest {
 
@@ -90,6 +91,21 @@ public class FileindexingConnectorCreateTest extends BaseSearchTest {
 
     assertEquals(String.valueOf(nodeCreated), fields.get("createdDate"));
     assertEquals(String.valueOf(CONTENT_DATE), fields.get("lastUpdatedDate"));
+  }
+
+  public void testIndexesTheLastModifierWithoutALastModifiedDate() throws Exception {
+    Node file = addFile("modifierOnly.txt");
+    file.setProperty("exo:lastModifier", "mary");
+    session.save();
+    if (file.hasProperty("exo:lastModifiedDate")) {
+      file.getProperty("exo:lastModifiedDate").remove();
+      session.save();
+    }
+    assertFalse(file.hasProperty("exo:lastModifiedDate"));
+
+    Map<String, String> fields = index(file);
+
+    assertEquals("mary", fields.get("lastModifier"));
   }
 
   /**
