@@ -60,6 +60,25 @@ public class FileindexingConnector extends ElasticIndexingServiceConnector {
 
   public static final String   TYPE                           = "file";
 
+  /**
+   * The creation date indexed: {@code exo:dateCreated}, the one the Documents
+   * application shows, else {@code jcr:created}, the date the node was added.
+   */
+  static final List<String>    CREATED_DATE_PROPERTIES        = List.of("exo:dateCreated", "jcr:created");
+
+  /**
+   * The modification date the Documents application shows, the content's,
+   * in the order of documents' {@code JCRDocumentsUtil#getLastModifiedDate}:
+   * {@code exo:lastModifiedDate}, which every write resets to now, a rename or
+   * a preview included, comes last.
+   */
+  static final List<String>    LAST_UPDATED_DATE_PROPERTIES   = List.of("jcr:content/jcr:lastModified",
+                                                                        "jcr:content/exo:dateModified",
+                                                                        "jcr:content/exo:lastModifiedDate",
+                                                                        "jcr:lastModified",
+                                                                        "exo:dateModified",
+                                                                        "exo:lastModifiedDate");
+
   private static final String FILE_METADATA_OBJECT_TYPE = "file";
 
   private static final int     DEFAULT_MAX_FILE_SIZE_TO_INDEX = 10;
@@ -223,14 +242,14 @@ public class FileindexingConnector extends ElasticIndexingServiceConnector {
       if (node.hasProperty(NodetypeConstant.EXO_TRANSCRIPTION)) {
         fields.put("transcription", node.getProperty(NodetypeConstant.EXO_TRANSCRIPTION).getString());
       }
-      if (node.hasProperty("jcr:created")) {
-        fields.put("createdDate", String.valueOf(node.getProperty("jcr:created").getDate().getTimeInMillis()));
+      String createdDate = firstDate(node, CREATED_DATE_PROPERTIES);
+      if (createdDate != null) {
+        fields.put("createdDate", createdDate);
       }
-      if (node.hasProperty("exo:lastModifiedDate")) {
-        fields.put("lastUpdatedDate", String.valueOf(node.getProperty("exo:lastModifiedDate").getDate().getTimeInMillis()));
-        fields.put("lastModifier", String.valueOf(node.getProperty("exo:lastModifier").getString()));
-      } else {
-        fields.put("lastUpdatedDate", fields.get("createdDate"));
+      String lastUpdatedDate = firstDate(node, LAST_UPDATED_DATE_PROPERTIES);
+      fields.put("lastUpdatedDate", lastUpdatedDate == null ? createdDate : lastUpdatedDate);
+      if (node.hasProperty(NodetypeConstant.EXO_LAST_MODIFIER)) {
+        fields.put("lastModifier", node.getProperty(NodetypeConstant.EXO_LAST_MODIFIER).getString());
       }
       if (node.hasProperty("exo:activityId")) {
         fields.put("activityId", node.getProperty("exo:activityId").getString());
@@ -302,6 +321,23 @@ public class FileindexingConnector extends ElasticIndexingServiceConnector {
     MetadataObject metadataObject = new MetadataObject(FILE_METADATA_OBJECT_TYPE, documentId);
     List<MetadataItem> metadataItems = metadataService.getMetadataItemsByObject(metadataObject);
     document.setMetadataItems(metadataItems);
+  }
+
+  /**
+   * @param node the file node
+   * @param propertyPaths the date properties, relative to the node, in their
+   *          order of precedence
+   * @return the epoch milliseconds of the first property the node has, or
+   *         null when it has none
+   * @throws RepositoryException when a property can't be read as a date
+   */
+  static String firstDate(Node node, List<String> propertyPaths) throws RepositoryException {
+    for (String propertyPath : propertyPaths) {
+      if (node.hasProperty(propertyPath)) {
+        return String.valueOf(node.getProperty(propertyPath).getDate().getTimeInMillis());
+      }
+    }
+    return null;
   }
 
   protected boolean isInContentFolder(Node node) {
