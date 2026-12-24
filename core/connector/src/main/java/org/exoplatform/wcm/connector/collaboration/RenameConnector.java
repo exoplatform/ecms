@@ -78,6 +78,9 @@ public class RenameConnector implements ResourceContainer {
   
   private static final String DEFAULT_NAME = "untitled";
 
+  /** The characters a JCR name can't hold: each is {@code _} in the node name. */
+  private static final String ILLEGAL_NODE_NAME_CHARS = "/:[]*|\t\r\n\f";
+
   /**
    * Gets _objectid_ of the renamed node.
    * Basically, _objectid_ is a pattern which is useful to find HTML tags of a specific node.
@@ -148,6 +151,8 @@ public class RenameConnector implements ResourceContainer {
         newName = newName.concat(ext);
         newExoTitle = newExoTitle.concat(ext);
       }
+      // The whole node name, extension included, holds none of these characters
+      newName = replaceIllegalNodeNameChars(newName);
 
       // Stop process if new name and exo:title is the same with old one
       String oldExoTitle = (renamedNode.hasProperty("exo:title")) ? renamedNode.getProperty("exo:title")
@@ -249,6 +254,18 @@ public class RenameConnector implements ResourceContainer {
       }
     }
     return Response.status(HTTPStatus.BAD_REQUEST).build();
+  }
+
+  /**
+   * @param name a computed node name
+   * @return the name with each character a JCR name can't hold replaced by
+   *         {@code _}
+   */
+  private static String replaceIllegalNodeNameChars(String name) {
+    for (char illegal : ILLEGAL_NODE_NAME_CHARS.toCharArray()) {
+      name = name.replace(illegal, '_');
+    }
+    return name;
   }
 
   /**
