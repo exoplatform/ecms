@@ -28,6 +28,7 @@ import org.exoplatform.component.test.ConfiguredBy;
 import org.exoplatform.component.test.ContainerScope;
 import org.exoplatform.services.attachments.dao.AttachmentDAO;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.plugin.AttachmentACLPlugin;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
 import org.exoplatform.services.attachments.storage.AttachmentStorageImpl;
 import org.exoplatform.services.attachments.utils.Utils;
@@ -232,6 +233,11 @@ public class AttachmentServiceTest extends BaseExoTestCase {
     Identity currentIdentity = new Identity(OrganizationIdentityProvider.NAME, username);
     currentIdentity.setId(String.valueOf(currentIdentityId));
     Mockito.when(identityManager.getIdentity("2")).thenReturn(currentIdentity);
+
+    AttachmentACLPlugin eventRule = Mockito.mock(AttachmentACLPlugin.class);
+    Mockito.when(eventRule.getEntityType()).thenReturn("EVENT");
+    Mockito.when(eventRule.canAttach(currentIdentityId, "EVENT", "5")).thenReturn(true);
+    ((AttachmentServiceImpl) attachmentService).addACLPlugin(eventRule);
 
     // when
     attachmentService.linkAttachmentToEntity(currentIdentityId, 5, "EVENT", "1");
