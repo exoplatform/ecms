@@ -21,6 +21,7 @@ import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import io.meeds.social.space.constant.SpaceMembershipStatus;
 import io.meeds.social.space.security.service.SpaceSecurityService;
 import junit.framework.TestCase;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -426,8 +427,13 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
    * of the one space named, or a group that is no space's, makes it lie in no
    * space alone, as D-44 rules for a process (eXip 7.3.0.51). A personal
    * project lies in none, and a task, or a membership, that cannot be read
-   * lies in none. The task's creator, assignee and coworkers count too.
-   * Mutants: every participator group looked up as a space, the managers left
+   * lies in none. The task's creator, assignee and coworkers count too. A
+   * manager or a participant named by id who left the space its managers name
+   * no longer counts (EXO-93226), unless the task names them.
+   * A disabled member counts as a member.
+   * Mutants: a disabled member counted as outside, an invited user as a
+   * member, a user who left still counted, or not counted though the task
+   * names them or though the managers name no space, every participator group looked up as a space, the managers left
    * out, the task's creator, assignee and coworkers left out, the users'
    * membership not read, a group that is no space's ignored, the read failure
    * rethrown.
@@ -512,6 +518,32 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
     assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
     when(taskService.getCoworker(7)).thenReturn(Set.of());
     task.setCreatedBy(null);
+
+    // a manager, then a participant, who left the space the managers name: their rights are withdrawn
+    when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("manager:/spaces/alpha", "mary")));
+    task.setCreatedBy("john");
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+    when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("manager:/spaces/alpha")));
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha", "mary")));
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+    // the same user counts as the task's creator
+    task.setCreatedBy("mary");
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    task.setCreatedBy(null);
+    // managers naming no space withdraw no right
+    when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("mary")));
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha")));
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    // a disabled user who is still a member or a manager of the space lies in it, one invited again doesn't
+    when(spaceSecurityService.getMemberStatuses(11L, "mary")).thenReturn(Set.of(SpaceMembershipStatus.MEMBER));
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+    task.setCreatedBy("mary");
+    when(spaceSecurityService.getMemberStatuses(11L, "mary")).thenReturn(Set.of(SpaceMembershipStatus.MANAGER));
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+    when(spaceSecurityService.getMemberStatuses(11L, "mary")).thenReturn(Set.of(SpaceMembershipStatus.INVITED));
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    task.setCreatedBy(null);
+    when(projectService.getManager(3L)).thenReturn(Set.of());
 
     // a personal project
     when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("john", "mary")));

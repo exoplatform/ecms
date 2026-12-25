@@ -22,6 +22,7 @@ import org.exoplatform.services.security.ConversationState;
 import org.exoplatform.commons.utils.CommonsUtils;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import io.meeds.social.space.constant.SpaceMembershipStatus;
 import io.meeds.social.space.security.service.SpaceSecurityService;
 import org.apache.commons.lang3.StringUtils;
 import org.exoplatform.services.attachments.service.AttachmentEntityTypePlugin;
@@ -41,6 +42,7 @@ import org.exoplatform.services.security.Authenticator;
 import org.exoplatform.services.security.Identity;
 import org.exoplatform.services.security.IdentityRegistry;
 import org.exoplatform.services.security.MembershipEntry;
+import org.exoplatform.task.dto.ProjectDto;
 import org.exoplatform.task.dto.TaskDto;
 import org.exoplatform.task.service.ProjectService;
 import org.exoplatform.task.service.TaskService;
@@ -199,8 +201,10 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
    * participators and its managers. The audience read for its attachments is
    * the identities its project names and the task's creator, assignee and
    * coworkers: those TaskAttachmentACLPlugin shows them to, the platform
-   * administrators aside, plus a user the project names who, out of the
-   * project's space, is no longer shown them. A user mentioned in a comment
+   * administrators aside. A user the project names whose rights it withdraws,
+   * having left its space ({@link ProjectDto#isMemberOfProjectSpaces}, read on
+   * the space's committed members), is no longer shown them and does not
+   * count, unless the task names them too. A user mentioned in a comment
    * sees the task, not its attachments, and does not count. When a user of
    * that audience is not a committed member of the one space the project
    * names, or a group the project names is no space's, the task lies in no
@@ -228,12 +232,12 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
         projectPermissions.addAll(managers);
       }
       Set<Long> spaceIds = new HashSet<>();
-      Set<String> users = new HashSet<>();
+      Set<String> projectUsers = new HashSet<>();
       boolean outsideGroup = false;
       for (String permission : projectPermissions) {
         int separator = permission.indexOf(':');
         if (separator <= 0) {
-          users.add(permission);
+          projectUsers.add(permission);
           continue;
         }
         String groupId = permission.substring(separator + 1);
@@ -253,12 +257,12 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
       if (coworkers != null) {
         taskUsers.addAll(coworkers);
       }
-      taskUsers.stream().filter(StringUtils::isNotBlank).forEach(users::add);
+      taskUsers.removeIf(StringUtils::isBlank);
       if (spaceIds.isEmpty()) {
         return Collections.emptySet();
       }
-      if (outsideGroup || (spaceIds.size() == 1 && !users.isEmpty()
-          && !getSpaceSecurityService().getCommittedMembers(spaceIds.iterator().next(), users).containsAll(users))) {
+      if (outsideGroup
+          || (spaceIds.size() == 1 && hasOutsideUser(spaceIds.iterator().next(), projectUsers, managers, taskUsers))) {
         spaceIds.add(OUTSIDE_SPACES);
       }
       return spaceIds;
@@ -266,6 +270,35 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
       LOG.warn("The spaces of task {} could not be read: a document its space keeps inside is not attached to it", entityId, e);
       return Collections.emptySet();
     }
+  }
+
+  /**
+   * @param spaceId the one space the project names
+   * @param projectUsers the users the project names by id
+   * @param managers the project's manager entries
+   * @param taskUsers the task's creator, assignee and coworkers
+   * @return true when one of these users, disabled or not, is not a committed
+   *         member of the space, a user the project names counting only while it
+   *         keeps their rights
+   */
+  private boolean hasOutsideUser(long spaceId, Set<String> projectUsers, Set<String> managers, Set<String> taskUsers) {
+    Set<String> outsiders = new HashSet<>(projectUsers);
+    outsiders.addAll(taskUsers);
+    if (outsiders.isEmpty()) {
+      return false;
+    }
+    outsiders.removeAll(getSpaceSecurityService().getCommittedMembers(spaceId, outsiders));
+    // The committed members leave out a disabled user, who is still a member
+    outsiders.removeIf(user -> holdsMemberRow(spaceId, user));
+    ProjectDto project = new ProjectDto();
+    project.setManager(managers);
+    // Out of the one space the project names, a user holds no membership its rule reads
+    return outsiders.stream().anyMatch(user -> taskUsers.contains(user) || project.isMemberOfProjectSpaces(new Identity(user)));
+  }
+
+  private boolean holdsMemberRow(long spaceId, String username) {
+    Set<SpaceMembershipStatus> statuses = getSpaceSecurityService().getMemberStatuses(spaceId, username);
+    return statuses.contains(SpaceMembershipStatus.MEMBER) || statuses.contains(SpaceMembershipStatus.MANAGER);
   }
 
   protected DocumentSpaceGuard getDocumentSpaceGuard() {
