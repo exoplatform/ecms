@@ -118,7 +118,9 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
       // admitted by the same rule, are not granted here: they change over the task's
       // life, and a grant taken when the file is linked would have to be revoked with
       // them.
-      Set<String> taskPermittedIdentities = new HashSet<>(projectService.getParticipator(task.getStatus().getProject().getId()));
+      long projectId = task.getStatus().getProject().getId();
+      Set<String> taskPermittedIdentities = new HashSet<>(projectService.getParticipator(projectId));
+      removeWithdrawnUsers(taskPermittedIdentities, projectService.getManager(projectId));
       String taskCreator = task.getCreatedBy();
       if (StringUtils.isBlank(taskCreator) || isCoveredBy(taskCreator, taskPermittedIdentities)) {
         taskCreator = null;
@@ -203,10 +205,10 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
    * coworkers: those TaskAttachmentACLPlugin shows them to, the platform
    * administrators aside. A user the project names whose rights it withdraws,
    * having left its space ({@link ProjectDto#isMemberOfProjectSpaces}, read on
-   * the space's committed members), is no longer shown them and does not
-   * count, unless the task names them too. A user mentioned in a comment
-   * sees the task, not its attachments, and does not count. When a user of
-   * that audience is not a committed member of the one space the project
+   * the space's member rows, a disabled member's included), is no longer shown
+   * them and does not count, unless the task names them too. A user mentioned
+   * in a comment sees the task, not its attachments, and does not count. When
+   * a user of that audience holds no member row of the one space the project
    * names, or a group the project names is no space's, the task lies in no
    * space alone ({@link #OUTSIDE_SPACES}), as a process whose requesters go
    * beyond its space's members (eXip 7.3.0.51, D-44). A project naming no
@@ -277,9 +279,9 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
    * @param projectUsers the users the project names by id
    * @param managers the project's manager entries
    * @param taskUsers the task's creator, assignee and coworkers
-   * @return true when one of these users, disabled or not, is not a committed
-   *         member of the space, a user the project names counting only while it
-   *         keeps their rights
+   * @return true when one of these users holds no member row of the space, a
+   *         disabled member holding one, a user the project names counting only
+   *         while it keeps their rights
    */
   private boolean hasOutsideUser(long spaceId, Set<String> projectUsers, Set<String> managers, Set<String> taskUsers) {
     Set<String> outsiders = new HashSet<>(projectUsers);
@@ -294,6 +296,30 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
     project.setManager(managers);
     // Out of the one space the project names, a user holds no membership its rule reads
     return outsiders.stream().anyMatch(user -> taskUsers.contains(user) || project.isMemberOfProjectSpaces(new Identity(user)));
+  }
+
+  /**
+   * Removes from a project's participants the users named by id whose rights
+   * the project withdraws ({@link ProjectDto#isMemberOfProjectSpaces}), having
+   * left the spaces its managers name; none when they name no space.
+   */
+  private void removeWithdrawnUsers(Set<String> participators, Set<String> managers) {
+    ProjectDto project = new ProjectDto();
+    project.setManager(managers);
+    participators.removeIf(participator -> {
+      if (participator.contains(":") || participator.startsWith("/")) {
+        return false;
+      }
+      Set<MembershipEntry> memberships = new HashSet<>();
+      for (String manager : managers) {
+        MembershipEntry entry = MembershipEntry.parse(manager);
+        Space space = entry == null ? null : getSpaceService().getSpaceByGroupId(entry.getGroup());
+        if (space != null && holdsMemberRow(space.getSpaceId(), participator)) {
+          memberships.add(entry);
+        }
+      }
+      return !project.isMemberOfProjectSpaces(new Identity(participator, memberships));
+    });
   }
 
   private boolean holdsMemberRow(long spaceId, String username) {

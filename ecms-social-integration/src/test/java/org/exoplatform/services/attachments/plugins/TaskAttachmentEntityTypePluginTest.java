@@ -64,9 +64,11 @@ import static org.exoplatform.services.wcm.core.NodetypeConstant.NT_FOLDER;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -422,6 +424,54 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
   }
 
   /**
+   * A participant named by id who left the space the project's managers name is
+   * not made to read the task's files (EXO-93226): one who is still a member,
+   * disabled or not, is, and so is the one who left when they created the task,
+   * or when the managers name no space.
+   * Mutants: every participant made to read, none, an invited user taken for a
+   * member, the creator who left forgotten, a project of no space withdrawing
+   * a right.
+   */
+  public void testAParticipantWhoLeftTheSpaceIsNotMadeToReadTheFile() throws Exception {
+    Set<String> participators = Set.of("member:/spaces/alpha", "john", "mary", "jack");
+    Set<String> spaceManagers = Set.of("manager:/spaces/alpha", "paul");
+    String[] read = { PermissionType.READ };
+
+    Fixture fixture = new Fixture(null);
+    mockAlphaRows(fixture);
+    when(fixture.projectService.getParticipator(3L)).thenReturn(participators);
+    when(fixture.projectService.getManager(3L)).thenReturn(spaceManagers);
+    fixture.plugin.getlinkedAttachments("task", 7, "file-id");
+    verify(fixture.node).setPermission(eq("member:/spaces/alpha"), aryEq(read));
+    verify(fixture.node).setPermission(eq("john"), aryEq(read));
+    verify(fixture.node, never()).setPermission(eq("mary"), any());
+    verify(fixture.node, never()).setPermission(eq("jack"), any());
+
+    Fixture creator = new Fixture("mary");
+    mockAlphaRows(creator);
+    when(creator.projectService.getParticipator(3L)).thenReturn(participators);
+    when(creator.projectService.getManager(3L)).thenReturn(spaceManagers);
+    creator.plugin.getlinkedAttachments("task", 7, "file-id");
+    verify(creator.node).setPermission(eq("mary"), aryEq(read));
+    verify(creator.node, never()).setPermission(eq("jack"), any());
+
+    Fixture personal = new Fixture(null);
+    when(personal.projectService.getParticipator(3L)).thenReturn(participators);
+    when(personal.projectService.getManager(3L)).thenReturn(Set.of("paul"));
+    personal.plugin.getlinkedAttachments("task", 7, "file-id");
+    verify(personal.node).setPermission(eq("mary"), aryEq(read));
+  }
+
+  /** john is a member of the space alpha, jack is invited to it, mary left it. */
+  private void mockAlphaRows(Fixture fixture) {
+    Space alpha = new Space();
+    alpha.setId(11L);
+    when(fixture.spaceService.getSpaceByGroupId("/spaces/alpha")).thenReturn(alpha);
+    when(fixture.spaceSecurityService.getMemberStatuses(11L, "john")).thenReturn(Set.of(SpaceMembershipStatus.MEMBER));
+    when(fixture.spaceSecurityService.getMemberStatuses(11L, "jack")).thenReturn(Set.of(SpaceMembershipStatus.INVITED));
+  }
+
+  /**
    * A task lies in the spaces its project's participators and managers name by
    * their space group; a user the project names who is not a committed member
    * of the one space named, or a group that is no space's, makes it lie in no
@@ -429,14 +479,14 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
    * project lies in none, and a task, or a membership, that cannot be read
    * lies in none. The task's creator, assignee and coworkers count too. A
    * manager or a participant named by id who left the space its managers name
-   * no longer counts (EXO-93226), unless the task names them.
-   * A disabled member counts as a member.
+   * no longer counts (EXO-93226), unless the task names them. A disabled
+   * member counts as a member.
    * Mutants: a disabled member counted as outside, an invited user as a
    * member, a user who left still counted, or not counted though the task
-   * names them or though the managers name no space, every participator group looked up as a space, the managers left
-   * out, the task's creator, assignee and coworkers left out, the users'
-   * membership not read, a group that is no space's ignored, the read failure
-   * rethrown.
+   * names them or though the managers name no space, every participator group
+   * looked up as a space, the managers left out, the task's creator, assignee
+   * and coworkers left out, the users' membership not read, a group that is no
+   * space's ignored, the read failure rethrown.
    */
   public void testATaskLiesInTheSpacesOfItsProjectsSpaceGroups() throws Exception {
     TaskService taskService = mock(TaskService.class);
@@ -580,6 +630,10 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
 
     final DocumentSpaceGuard             guard            = mock(DocumentSpaceGuard.class);
 
+    final SpaceService                   spaceService     = mock(SpaceService.class);
+
+    final SpaceSecurityService           spaceSecurityService = mock(SpaceSecurityService.class);
+
     Fixture(String taskCreator) throws Exception {
       this(taskCreator, taskCreator == null ? null : new Identity(taskCreator));
     }
@@ -649,15 +703,17 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
       if (taskCreator != null) {
         when(identityRegistry.getIdentity(taskCreator)).thenReturn(creatorIdentity);
       }
-      plugin = newPlugin(taskService,
-                         projectService,
-                         nodeHierarchyCreator,
-                         sessionProviderService,
-                         repositoryService,
-                         identityRegistry,
-                         authenticator,
-                         grantAllowed,
-                         guard);
+      plugin = spy(newPlugin(taskService,
+                             projectService,
+                             nodeHierarchyCreator,
+                             sessionProviderService,
+                             repositoryService,
+                             identityRegistry,
+                             authenticator,
+                             grantAllowed,
+                             guard));
+      doReturn(spaceService).when(plugin).getSpaceService();
+      doReturn(spaceSecurityService).when(plugin).getSpaceSecurityService();
     }
   }
 
