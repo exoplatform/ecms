@@ -356,22 +356,17 @@ public class TrashServiceImpl implements TrashService {
 
   @Override
   public void dropReadAccess(Node node, String identity) throws RepositoryException {
-    if (!node.isNodeType(EXO_RESTORE_ACCESS)) {
-      return;
-    }
-    checkOut(node);
-    List<String> readers = readValues(node, RESTORE_READERS);
-    if (readers.remove(identity)) {
-      writeValues(node, RESTORE_READERS, readers);
-    }
-    if (readers.isEmpty() && readValues(node, RESTORE_SPACES).isEmpty()) {
-      node.removeMixin(EXO_RESTORE_ACCESS);
-    }
+    drop(node, RESTORE_READERS, identity);
   }
 
   @Override
   public void keepSpaceShare(Node node, String spaceGroupId) throws RepositoryException {
     keep(node, RESTORE_SPACES, spaceGroupId);
+  }
+
+  @Override
+  public void dropSpaceShare(Node node, String spaceGroupId) throws RepositoryException {
+    drop(node, RESTORE_SPACES, spaceGroupId);
   }
 
   @Override
@@ -408,6 +403,24 @@ public class TrashServiceImpl implements TrashService {
     if (!values.contains(value)) {
       values.add(value);
       writeValues(node, property, values);
+    }
+  }
+
+  /**
+   * Drops a reader or a space from what a node keeps for its restore, and
+   * forgets the mixin once the node keeps neither a reader nor a space.
+   */
+  private void drop(Node node, String property, String value) throws RepositoryException {
+    if (!node.isNodeType(EXO_RESTORE_ACCESS)) {
+      return;
+    }
+    checkOut(node);
+    List<String> values = readValues(node, property);
+    if (values.remove(value)) {
+      writeValues(node, property, values);
+    }
+    if (readValues(node, RESTORE_READERS).isEmpty() && readValues(node, RESTORE_SPACES).isEmpty()) {
+      node.removeMixin(EXO_RESTORE_ACCESS);
     }
   }
 

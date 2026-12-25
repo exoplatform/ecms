@@ -721,6 +721,127 @@ public class TestTrashService extends BaseWCMTestCase {
   }
 
   /**
+   * A space share dropped among others leaves the rest kept, and a space the
+   * node does not keep changes nothing; the one dropped last forgets the
+   * mixin, unless a reader is still kept.
+   */
+  public void testDroppingTheLastKeptSpaceShareForgetsIt() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Node trashed = addVersionedFile(trashNode, "document");
+    trashService.keepSpaceShare(trashed, "/spaces/shared");
+    trashService.keepSpaceShare(trashed, "/spaces/other");
+    session.save();
+
+    trashService.dropSpaceShare(trashed, "/spaces/other");
+    trashService.dropSpaceShare(trashed, "/spaces/unknown");
+    session.save();
+    assertEquals(List.of("/spaces/shared"), readValues(trashed, TrashService.RESTORE_SPACES));
+    assertTrue(trashed.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+
+    trashService.dropSpaceShare(trashed, "/spaces/shared");
+    session.save();
+    assertFalse(trashed.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+
+    trashService.keepReadAccess(trashed, "mary");
+    trashService.keepSpaceShare(trashed, "/spaces/shared");
+    trashService.dropSpaceShare(trashed, "/spaces/shared");
+    session.save();
+    assertTrue("a reader still to give the read keeps the mixin", trashed.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    assertEquals(List.of("mary"), readValues(trashed, TrashService.RESTORE_READERS));
+    assertFalse(trashed.hasProperty(TrashService.RESTORE_SPACES));
+
+    trashNode.remove();
+    session.save();
+  }
+
+  /**
+   * A reader and a space are dropped each from its own list: a value kept
+   * both as a reader and as a space is dropped from the list the call names
+   * and stays in the other.
+   */
+  public void testAKeptReaderAndAKeptSpaceAreDroppedEachFromItsOwnList() throws Exception {
+    Node trashNode = addNewNode("Trash");
+    Node trashed = addVersionedFile(trashNode, "document");
+    trashService.keepReadAccess(trashed, "/spaces/shared");
+    trashService.keepSpaceShare(trashed, "/spaces/shared");
+    session.save();
+
+    trashService.dropSpaceShare(trashed, "/spaces/shared");
+    session.save();
+    assertEquals(List.of("/spaces/shared"), readValues(trashed, TrashService.RESTORE_READERS));
+    assertFalse(trashed.hasProperty(TrashService.RESTORE_SPACES));
+
+    trashService.keepSpaceShare(trashed, "/spaces/shared");
+    trashService.dropReadAccess(trashed, "/spaces/shared");
+    session.save();
+    assertFalse(trashed.hasProperty(TrashService.RESTORE_READERS));
+    assertEquals(List.of("/spaces/shared"), readValues(trashed, TrashService.RESTORE_SPACES));
+
+    trashNode.remove();
+    session.save();
+  }
+
+  /**
+   * A checked-in document drops a space it keeps once checked out, and one
+   * that keeps no access is left as it is, checked in.
+   */
+  public void testACheckedInDocumentDropsAKeptSpaceAndOneThatKeepsNoneIsLeftCheckedIn() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    session.save();
+    document.checkin();
+
+    trashService.dropSpaceShare(document, "/spaces/shared");
+    assertFalse(document.isCheckedOut());
+    assertFalse(session.hasPendingChanges());
+
+    trashService.keepSpaceShare(document, "/spaces/shared");
+    session.save();
+    document.checkin();
+    trashService.dropSpaceShare(document, "/spaces/shared");
+    session.save();
+    assertTrue(document.isCheckedOut());
+    assertFalse(document.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+
+    testNode.remove();
+    session.save();
+  }
+
+  /**
+   * A space share dropped while the document kept it is not made at its
+   * restore; the one it still keeps is.
+   */
+  public void testADroppedSpaceShareIsNotMadeAtTheRestore() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node document = addVersionedFile(testNode, "document");
+    trashService.keepSpaceShare(document, "/spaces/shared");
+    trashService.keepSpaceShare(document, "/spaces/other");
+    trashService.dropSpaceShare(document, "/spaces/other");
+    session.save();
+    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
+    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
+    try {
+      trashService.giveKeptAccess(COLLABORATION_WS, document.getUUID());
+    } finally {
+      container.unregisterComponent(IShareDocumentService.class);
+    }
+    verify(shareDocumentService).publishDocumentToSpace(eq("/spaces/shared"),
+                                                        argThat(node -> true),
+                                                        eq(""),
+                                                        eq(PermissionType.READ),
+                                                        eq(false));
+    verify(shareDocumentService, never()).publishDocumentToSpace(eq("/spaces/other"),
+                                                                 argThat(node -> true),
+                                                                 eq(""),
+                                                                 eq(PermissionType.READ),
+                                                                 eq(false));
+
+    session.refresh(false);
+    testNode.remove();
+    session.save();
+  }
+
+  /**
    * A restored folder, and the document it holds, are given the read access
    * and the space shares they kept, then forget them. The folder is named
    * '%', which the engine reads in the statement's path as any name: the
