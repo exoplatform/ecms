@@ -24,8 +24,8 @@ import org.exoplatform.social.core.manager.IdentityManager;
 
 /**
  * The portal {@link AclPlugin} of an object type: view is VIEW, edit is EDIT
- * and detach is EDIT as well, since DELETE is the right to delete the object
- * itself. An entity that is not created yet (no positive id) has no object to
+ * and attach and detach are EDIT as well, since DELETE is the right to delete
+ * the object itself. An entity that is not created yet (no positive id) has no object to
  * check.
  */
 final class ObjectEntityAcl implements EntityAcl {
@@ -48,6 +48,11 @@ final class ObjectEntityAcl implements EntityAcl {
 
   @Override
   public boolean canEdit(long userIdentityId, long entityId) {
+    return hasPermission(userIdentityId, entityId, AclPlugin.EDIT_PERMISSION_TYPE);
+  }
+
+  @Override
+  public boolean canAttach(long userIdentityId, long entityId) {
     return hasPermission(userIdentityId, entityId, AclPlugin.EDIT_PERMISSION_TYPE);
   }
 
