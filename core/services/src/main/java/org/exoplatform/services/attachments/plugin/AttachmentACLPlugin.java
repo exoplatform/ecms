@@ -50,6 +50,20 @@ public abstract class AttachmentACLPlugin extends BaseComponentPlugin {
   public abstract boolean canEdit(long identityId, String entityType, String entityId);
 
   /**
+   * Checks whether the user can attach a document to the given entity, by a
+   * link or by a change of its list of attachments. It is the right to edit,
+   * unless a plugin gives another one.
+   *
+   * @param identityId user technical {@link Identity} identifier
+   * @param entityType entity type where the attachment is added
+   * @param entityId entity identifier on which the attachment is added
+   * @return true if the user can attach a document to the entity, else false.
+   */
+  public boolean canAttach(long identityId, String entityType, String entityId) {
+    return canEdit(identityId, entityType, entityId);
+  }
+
+  /**
    * Checks whether the user can detach an attachment from the given entity
    *
    * @param identityId user technical {@link Identity} identifier

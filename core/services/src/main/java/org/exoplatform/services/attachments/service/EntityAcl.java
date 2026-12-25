@@ -24,6 +24,11 @@ interface EntityAcl {
 
   boolean canEdit(long userIdentityId, long entityId);
 
+  /**
+   * @return true when the user can attach a document to the entity
+   */
+  boolean canAttach(long userIdentityId, long entityId);
+
   boolean canDetach(long userIdentityId, long entityId);
 
   /**
