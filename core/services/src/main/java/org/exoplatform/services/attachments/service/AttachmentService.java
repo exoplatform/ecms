@@ -72,7 +72,8 @@ public interface AttachmentService {
    * @param entityType entity type
    * @param attachmentId attachment jcr uuid to be linked
    * @return the linked {@link Attachment}
-   * @throws IllegalAccessException when user is not allowed to edit the entity
+   * @throws IllegalAccessException when user is not allowed to attach a document
+   *           to the entity
    * @throws ObjectNotFoundException when the attachment does not exist or the user can't read it
    */
   Attachment linkAttachmentToEntity(long userIdentityId,

@@ -19,6 +19,7 @@ package org.exoplatform.services.attachments.service;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.eq;
@@ -142,6 +143,9 @@ public class AttachmentServiceImplTest {
     when(session.getNodeByIdentifier(DOCUMENT_ID)).thenReturn(documentNode);
     when(documentNode.getPath()).thenReturn(DOCUMENT_PATH);
     when(aclPlugin.getEntityType()).thenReturn(ENTITY_TYPE);
+    // A rule that gives no right to attach of its own answers with its right to
+    // edit
+    doCallRealMethod().when(aclPlugin).canAttach(anyLong(), anyString(), anyString());
     IdentityManager identityManager = mock(IdentityManager.class);
     Identity socialIdentity = mock(Identity.class);
     when(socialIdentity.getRemoteId()).thenReturn("john");
@@ -287,9 +291,14 @@ public class AttachmentServiceImplTest {
   }
 
   private Session moveAttachment(Node attachmentNode, Node destinationFolder) throws Exception {
-    doReturn(true).when(attachmentService).canEdit(anyLong(), anyString(), anyLong(), anyString());
-    Session session = mock(Session.class);
+    ExtendedSession session = mock(ExtendedSession.class);
     when(session.getNodeByUUID(ATTACHMENT_ID)).thenReturn(attachmentNode);
+    when(session.getNodeByIdentifier(ATTACHMENT_ID)).thenReturn(attachmentNode);
+    move(session, destinationFolder, "activity", 0);
+    return session;
+  }
+
+  private void move(Session session, Node destinationFolder, String entityType, long entityId) throws Exception {
     try (MockedStatic<Utils> utils = mockStatic(Utils.class, CALLS_REAL_METHODS);
         MockedStatic<EntityBuilder> entityBuilder = mockStatic(EntityBuilder.class)) {
       utils.when(() -> Utils.getSession(any(), any())).thenReturn(session);
@@ -298,9 +307,13 @@ public class AttachmentServiceImplTest {
       entityBuilder.when(() -> EntityBuilder.fromAttachmentNode(any(), any(), any(), any(), any(), any()))
                    .thenReturn(new Attachment());
 
-      attachmentService.moveAttachmentToNewPath(USER_IDENTITY_ID, ATTACHMENT_ID, ".spaces.space", "folder1", "activity", 0);
+      attachmentService.moveAttachmentToNewPath(USER_IDENTITY_ID,
+                                                ATTACHMENT_ID,
+                                                ".spaces.space",
+                                                "folder1",
+                                                entityType,
+                                                entityId);
     }
-    return session;
   }
 
   private static Node attachmentNode(boolean hidden) throws Exception {
@@ -361,6 +374,45 @@ public class AttachmentServiceImplTest {
     assertSame(linked, result);
     verify(session).checkPermission(eq(DOCUMENT_PATH), eq(PermissionType.READ));
     verify(attachmentStorage, times(1)).linkAttachmentToEntity(ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+  }
+
+  /**
+   * A link and a change of the list ask the right to attach, not the right to
+   * edit, which the list of attachments still shows.
+   */
+  @Test
+  public void attachmentsAreAddedOnTheRightToAttachNotOnTheRightToEdit() throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+    when(aclPlugin.canEdit(USER_IDENTITY_ID, ENTITY_TYPE, String.valueOf(ENTITY_ID))).thenReturn(true);
+    doReturn(false).when(aclPlugin).canAttach(USER_IDENTITY_ID, ENTITY_TYPE, String.valueOf(ENTITY_ID));
+
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID,
+                                                                ENTITY_ID,
+                                                                ENTITY_TYPE.toUpperCase(),
+                                                                DOCUMENT_ID));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.updateEntityAttachments(USER_IDENTITY_ID,
+                                                                 ENTITY_ID,
+                                                                 ENTITY_TYPE,
+                                                                 List.of(DOCUMENT_ID)));
+
+    assertTrue(attachmentService.canEdit(USER_IDENTITY_ID, ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID));
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * A rule that gives no right to attach of its own answers with its right to
+   * edit.
+   */
+  @Test
+  public void aRuleAttachesWithItsRightToEditByDefault() {
+    AttachmentACLPlugin plugin = mock(AttachmentACLPlugin.class, CALLS_REAL_METHODS);
+    doReturn(true).when(plugin).canEdit(1L, ENTITY_TYPE, String.valueOf(ENTITY_ID));
+    doReturn(false).when(plugin).canEdit(2L, ENTITY_TYPE, String.valueOf(ENTITY_ID));
+
+    assertTrue(plugin.canAttach(1L, ENTITY_TYPE, String.valueOf(ENTITY_ID)));
+    assertFalse(plugin.canAttach(2L, ENTITY_TYPE, String.valueOf(ENTITY_ID)));
   }
 
   /**
@@ -755,6 +807,171 @@ public class AttachmentServiceImplTest {
     when(session.getNodeByIdentifier(LINK_ID)).thenReturn(linkNode);
     when(linkManager.isLink(linkNode)).thenReturn(true);
     return linkNode;
+  }
+
+  /**
+   * The list asks each right of the entity's rule once, whatever the number of
+   * files, and the right on each document file by file.
+   */
+  @Test
+  public void aListAsksTheEntityRuleOnceAndEachDocumentsRightPerFile() throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+    String entityId = String.valueOf(ENTITY_ID);
+    when(aclPlugin.canView(USER_IDENTITY_ID, ENTITY_TYPE, entityId)).thenReturn(true);
+    when(aclPlugin.canEdit(USER_IDENTITY_ID, ENTITY_TYPE, entityId)).thenReturn(true);
+    when(aclPlugin.canDetach(USER_IDENTITY_ID, ENTITY_TYPE, entityId)).thenReturn(true);
+    documentNode("doc2", "/Users/doc2");
+    documentNode("doc3", "/Users/doc3");
+    doThrow(new AccessControlException("edit")).when(session).checkPermission("/Users/doc2", PermissionType.SET_PROPERTY);
+    when(attachmentStorage.getAttachmentsByEntity(ENTITY_ID, ENTITY_TYPE)).thenReturn(List.of(visible(DOCUMENT_ID),
+                                                                                             visible("doc2"),
+                                                                                             visible("doc3")));
+
+    List<Attachment> attachments = attachmentService.getAttachmentsByEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE);
+
+    for (Attachment attachment : attachments) {
+      assertTrue(attachment.getId(), attachment.getAcl().isCanView());
+      assertTrue(attachment.getId(), attachment.getAcl().isCanDetach());
+      assertEquals(attachment.getId(), !"doc2".equals(attachment.getId()), attachment.getAcl().isCanEdit());
+    }
+    verify(aclPlugin, times(1)).canView(USER_IDENTITY_ID, ENTITY_TYPE, entityId);
+    verify(aclPlugin, times(1)).canEdit(USER_IDENTITY_ID, ENTITY_TYPE, entityId);
+    verify(aclPlugin, times(1)).canDetach(USER_IDENTITY_ID, ENTITY_TYPE, entityId);
+  }
+
+  /**
+   * The entity's rule is asked only for a right the user holds on a document: a
+   * list of files the user can't read is returned without asking it.
+   */
+  @Test
+  public void aListAsksTheEntityRuleOnlyForARightHeldOnADocument() throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+    doThrow(new IllegalArgumentException("identity")).when(aclPlugin).canView(eq(0L), anyString(), anyString());
+    doThrow(new IllegalArgumentException("identity")).when(aclPlugin).canEdit(eq(0L), anyString(), anyString());
+    doThrow(new IllegalArgumentException("identity")).when(aclPlugin).canDetach(eq(0L), anyString(), anyString());
+    doThrow(new AccessControlException("read")).when(session).checkPermission(eq(DOCUMENT_PATH), anyString());
+    when(attachmentStorage.getAttachmentsByEntity(ENTITY_ID, ENTITY_TYPE)).thenReturn(List.of(hidden(DOCUMENT_ID)));
+
+    List<Attachment> attachments = attachmentService.getAttachmentsByEntity(0, ENTITY_ID, ENTITY_TYPE);
+
+    assertEquals(1, attachments.size());
+    assertFalse(attachments.get(0).getAcl().isCanView());
+    assertFalse(attachments.get(0).getAcl().isCanEdit());
+    assertFalse(attachments.get(0).getAcl().isCanDetach());
+    verify(aclPlugin, never()).canView(anyLong(), anyString(), anyString());
+    verify(aclPlugin, never()).canEdit(anyLong(), anyString(), anyString());
+    verify(aclPlugin, never()).canDetach(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * Every right the entity's rule refuses is refused on each file of the list.
+   */
+  @Test
+  public void aListGivesNoRightTheEntityRuleRefuses() throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+    when(attachmentStorage.getAttachmentsByEntity(ENTITY_ID, ENTITY_TYPE)).thenReturn(List.of(visible(DOCUMENT_ID)));
+
+    Permission acl = attachmentService.getAttachmentsByEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE).get(0).getAcl();
+
+    assertTrue(acl.isCanAccess());
+    assertFalse(acl.isCanView());
+    assertFalse(acl.isCanEdit());
+    assertFalse(acl.isCanDetach());
+  }
+
+  /**
+   * A list of a portal object type is detachable file by file on the right to
+   * remove the document.
+   */
+  @Test
+  public void aListOfAPortalObjectTypeIsDetachableOnTheRightToRemoveEachDocument() throws Exception {
+    when(userAcl.hasAclPlugin("activity")).thenReturn(true);
+    when(userAcl.hasPermission("activity", "1", AclPlugin.VIEW_PERMISSION_TYPE, securityIdentity)).thenReturn(true);
+    when(userAcl.hasPermission("activity", "1", AclPlugin.EDIT_PERMISSION_TYPE, securityIdentity)).thenReturn(true);
+    documentNode("doc2", "/Users/doc2");
+    doThrow(new AccessControlException("remove")).when(session).checkPermission("/Users/doc2", PermissionType.REMOVE);
+    when(attachmentStorage.getAttachmentsByEntity(ENTITY_ID, "activity")).thenReturn(List.of(visible(DOCUMENT_ID),
+                                                                                             visible("doc2")));
+
+    List<Attachment> attachments = attachmentService.getAttachmentsByEntity(USER_IDENTITY_ID, ENTITY_ID, "activity");
+
+    assertTrue(attachments.get(0).getAcl().isCanDetach());
+    assertFalse(attachments.get(1).getAcl().isCanDetach());
+    assertTrue(attachments.get(1).getAcl().isCanView());
+    assertTrue(attachments.get(1).getAcl().isCanEdit());
+    verify(userAcl, times(1)).hasPermission("activity", "1", AclPlugin.VIEW_PERMISSION_TYPE, securityIdentity);
+  }
+
+  /**
+   * A file is moved before its entity is saved: the right to edit the document
+   * decides, and the entity's rule is not asked.
+   */
+  @Test
+  public void aMoveForAnEntityNotSavedYetAsksTheRightToEditTheDocument() throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+    ExtendedSession moveSession = mock(ExtendedSession.class);
+    Node node = attachmentNode(false);
+    when(moveSession.getNodeByUUID(ATTACHMENT_ID)).thenReturn(node);
+    when(moveSession.getNodeByIdentifier(ATTACHMENT_ID)).thenReturn(node);
+
+    move(moveSession, folder(false), ENTITY_TYPE, 0);
+
+    verify(moveSession).checkPermission(ATTACHMENT_PATH, PermissionType.SET_PROPERTY);
+    verify(moveSession).move(anyString(), anyString());
+
+    doThrow(new AccessControlException("edit")).when(moveSession)
+                                               .checkPermission(ATTACHMENT_PATH, PermissionType.SET_PROPERTY);
+    assertThrows(IllegalAccessException.class, () -> move(moveSession, folder(false), ENTITY_TYPE, 0));
+
+    verify(moveSession, times(1)).move(anyString(), anyString());
+    verify(aclPlugin, never()).canEdit(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * A file of a saved entity is moved on the answer of the entity's rule, the
+   * right to edit the document being held.
+   */
+  @Test
+  public void aMoveForASavedEntityIsRefusedWhenItsRuleRefusesTheEdit() throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+    ExtendedSession moveSession = mock(ExtendedSession.class);
+    Node node = attachmentNode(false);
+    when(moveSession.getNodeByUUID(ATTACHMENT_ID)).thenReturn(node);
+    when(moveSession.getNodeByIdentifier(ATTACHMENT_ID)).thenReturn(node);
+
+    assertThrows(IllegalAccessException.class, () -> move(moveSession, folder(false), ENTITY_TYPE, 5));
+
+    verify(aclPlugin).canEdit(USER_IDENTITY_ID, ENTITY_TYPE, "5");
+    verify(moveSession, never()).move(anyString(), anyString());
+  }
+
+  /**
+   * An entity without an id takes no link, change of list or detach.
+   */
+  @Test
+  public void anEntityNotSavedYetTakesNoLinkUpdateOrDetach() throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+
+    assertThrows(IllegalArgumentException.class,
+                 () -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, 0, ENTITY_TYPE, DOCUMENT_ID));
+    assertThrows(IllegalArgumentException.class,
+                 () -> attachmentService.updateEntityAttachments(USER_IDENTITY_ID, 0, ENTITY_TYPE, List.of(DOCUMENT_ID)));
+    assertThrows(IllegalArgumentException.class,
+                 () -> attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, 0, ENTITY_TYPE, DOCUMENT_ID));
+    assertThrows(IllegalArgumentException.class,
+                 () -> attachmentService.deleteAllEntityAttachments(USER_IDENTITY_ID, 0, ENTITY_TYPE));
+
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+    verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * Registers a readable document of the repository
+   */
+  private void documentNode(String documentId, String path) throws Exception {
+    Node node = mock(Node.class);
+    when(node.getPath()).thenReturn(path);
+    when(session.getNodeByIdentifier(documentId)).thenReturn(node);
   }
 
   private static Attachment visible(String attachmentId) {

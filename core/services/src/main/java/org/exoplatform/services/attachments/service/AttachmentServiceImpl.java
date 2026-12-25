@@ -19,6 +19,7 @@ package org.exoplatform.services.attachments.service;
 import java.security.AccessControlException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 import javax.jcr.*;
@@ -214,9 +215,9 @@ public class AttachmentServiceImpl implements AttachmentService {
 
   private void checkCanEditEntity(long userIdentityId, String entityType, long entityId) throws IllegalAccessException {
     EntityAcl entityAcl = resolveEntityAcl(entityType);
-    if (entityAcl != null && !entityAcl.canEdit(userIdentityId, entityId)) {
-      throw new IllegalAccessException("User with identity id " + userIdentityId + " is not allowed to edit the entity with type "
-          + entityType + " and id " + entityId);
+    if (entityAcl != null && !entityAcl.canAttach(userIdentityId, entityId)) {
+      throw new IllegalAccessException("User with identity id " + userIdentityId
+          + " is not allowed to attach a document to the entity with type " + entityType + " and id " + entityId);
     }
   }
 
@@ -418,10 +419,18 @@ public class AttachmentServiceImpl implements AttachmentService {
     }
 
     if (!entityAttachments.isEmpty()) {
+      // The entity's rule answers the same for every file: each of its answers
+      // is asked only once a file holds the matching document right, then kept
+      // for the rest of the list
+      EntityAcl entityAcl = resolveEntityAcl(entityType);
+      BooleanSupplier entityViewable = askedOnce(() -> entityAcl == null || entityAcl.canView(userIdentityId, entityId));
+      BooleanSupplier entityEditable = askedOnce(() -> entityAcl == null || entityAcl.canEdit(userIdentityId, entityId));
+      BooleanSupplier entityDetachable = askedOnce(() -> entityAcl == null || entityAcl.canDetach(userIdentityId, entityId));
       entityAttachments.forEach(attachment -> {
-        boolean canView = canView(userIdentityId, entityType, entityId, attachment.getId());
-        boolean canEdit = canEdit(userIdentityId, entityType, entityId, attachment.getId());
-        boolean canDetach = canDetach(userIdentityId, entityType, entityId, attachment.getId());
+        String attachmentId = attachment.getId();
+        boolean canView = hasDocumentRight(attachmentId, PermissionType.READ) && entityViewable.getAsBoolean();
+        boolean canEdit = hasDocumentRight(attachmentId, PermissionType.SET_PROPERTY) && entityEditable.getAsBoolean();
+        boolean canDetach = hasDocumentRightToDetach(attachmentId, entityAcl) && entityDetachable.getAsBoolean();
         Permission attachmentACL = new Permission(attachment.getAcl().isCanAccess(), canView, canDetach, canEdit);
         attachment.setAcl(attachmentACL);
       });
@@ -497,7 +506,11 @@ public class AttachmentServiceImpl implements AttachmentService {
     if (StringUtils.isEmpty(newPathDrive)) {
       throw new IllegalArgumentException("New destination path's drive must not be empty");
     }
-    if (!canEdit(userIdentityId, entityType, entityId, attachmentId)) {
+    // An entity that is not saved yet has no rule to ask: the document's own
+    // right to edit decides
+    boolean canMove = entityId <= 0 ? hasDocumentRight(attachmentId, PermissionType.SET_PROPERTY)
+                                    : canEdit(userIdentityId, entityType, entityId, attachmentId);
+    if (!canMove) {
       throw new IllegalAccessException("User with identity id" + userIdentityId + "is not allowed to move attachment with id"
           + attachmentId);
     }
@@ -623,47 +636,56 @@ public class AttachmentServiceImpl implements AttachmentService {
 
   public boolean canView(long userIdentityId, String entityType, long entityId, String attachmentId) {
     EntityAcl entityAcl = resolveEntityAcl(entityType);
-    boolean jcrViewPermission = true;
-    if (!StringUtils.isBlank(attachmentId)) {
-      jcrViewPermission = checkAttachmentJCRPermission(attachmentId, PermissionType.READ);
-    }
-    if (entityAcl == null) {
-      return jcrViewPermission;
-    }
-    return jcrViewPermission && entityAcl.canView(userIdentityId, entityId);
+    return hasDocumentRight(attachmentId, PermissionType.READ)
+        && (entityAcl == null || entityAcl.canView(userIdentityId, entityId));
   }
 
   public boolean canDetach(long userIdentityId, String entityType, long entityId, String attachmentId) {
     EntityAcl entityAcl = resolveEntityAcl(entityType);
-    // Detaching removes the link, never the document: when the entity type's rule
-    // does not ask for the right to remove the document, the right to read it is
-    // still required, as it is to view the attachment. For a link, that right to
-    // read is also asked on the document the link points to
-    boolean readsDocument = entityAcl != null && !entityAcl.requiresJcrToDetach();
-    boolean jcrDetachPermission = true;
-    if (!StringUtils.isBlank(attachmentId)) {
-      jcrDetachPermission = checkAttachmentJCRPermission(attachmentId,
-                                                         readsDocument ? PermissionType.READ : PermissionType.REMOVE,
-                                                         readsDocument);
-    }
-
-    if (entityAcl == null) {
-      return jcrDetachPermission;
-    }
-
-    return jcrDetachPermission && entityAcl.canDetach(userIdentityId, entityId);
+    return hasDocumentRightToDetach(attachmentId, entityAcl)
+        && (entityAcl == null || entityAcl.canDetach(userIdentityId, entityId));
   }
 
   public boolean canEdit(long userIdentityId, String entityType, long entityId, String attachmentId) {
     EntityAcl entityAcl = resolveEntityAcl(entityType);
-    boolean jcrEditPermission = true;
-    if (!StringUtils.isBlank(attachmentId)) {
-      jcrEditPermission = checkAttachmentJCRPermission(attachmentId, PermissionType.SET_PROPERTY);
-    }
-    if (entityAcl == null) {
-      return jcrEditPermission;
-    }
-    return jcrEditPermission && entityAcl.canEdit(userIdentityId, entityId);
+    return hasDocumentRight(attachmentId, PermissionType.SET_PROPERTY)
+        && (entityAcl == null || entityAcl.canEdit(userIdentityId, entityId));
+  }
+
+  /**
+   * @return a supplier that asks the answer on its first call only, and gives it
+   *         again on the next ones
+   */
+  private static BooleanSupplier askedOnce(BooleanSupplier answer) {
+    Boolean[] kept = new Boolean[1];
+    return () -> {
+      if (kept[0] == null) {
+        kept[0] = answer.getAsBoolean();
+      }
+      return kept[0];
+    };
+  }
+
+  /**
+   * @return true when the attachment has no document, or the current user holds
+   *         the right on it
+   */
+  private boolean hasDocumentRight(String attachmentId, String permissionType) {
+    return StringUtils.isBlank(attachmentId) || checkAttachmentJCRPermission(attachmentId, permissionType);
+  }
+
+  /**
+   * Detaching removes the link, never the document: when the entity type's rule
+   * does not ask for the right to remove the document, the right to read it is
+   * still required, as it is to view the attachment. For a link, that right to
+   * read is also asked on the document the link points to
+   */
+  private boolean hasDocumentRightToDetach(String attachmentId, EntityAcl entityAcl) {
+    boolean readsDocument = entityAcl != null && !entityAcl.requiresJcrToDetach();
+    return StringUtils.isBlank(attachmentId)
+        || checkAttachmentJCRPermission(attachmentId,
+                                        readsDocument ? PermissionType.READ : PermissionType.REMOVE,
+                                        readsDocument);
   }
 
   private boolean checkAttachmentJCRPermission(String attachmentId, String permissionType) {
