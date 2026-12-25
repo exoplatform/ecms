@@ -78,7 +78,7 @@ public class AttachmentsRestService implements ResourceContainer {
   @Path("{entityType}/{entityId}/{attachmentId}")
   @Produces(MediaType.APPLICATION_JSON)
   @RolesAllowed("users")
-  @Operation(summary = "Link an attachment to an entity", description = "Link an existing attachment to the given entity (Event, Task, Wiki,...)", method = "POST")
+  @Operation(summary = "Link an attachment to an entity", description = "Link an existing attachment to the given entity (task, activity, workflow,...)", method = "POST")
   @ApiResponses(value = { 
           @ApiResponse(responseCode = "204", description = "Request fulfilled"),
           @ApiResponse(responseCode = "400", description = "Invalid query input"),

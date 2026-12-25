@@ -215,7 +215,7 @@ public class AttachmentServiceImpl implements AttachmentService {
 
   private void checkCanEditEntity(long userIdentityId, String entityType, long entityId) throws IllegalAccessException {
     EntityAcl entityAcl = resolveEntityAcl(entityType);
-    if (entityAcl != null && !entityAcl.canAttach(userIdentityId, entityId)) {
+    if (entityAcl == null || !entityAcl.canAttach(userIdentityId, entityId)) {
       throw new IllegalAccessException("User with identity id " + userIdentityId
           + " is not allowed to attach a document to the entity with type " + entityType + " and id " + entityId);
     }
@@ -241,8 +241,9 @@ public class AttachmentServiceImpl implements AttachmentService {
   /**
    * Resolves the access control of an entity type: the
    * {@link AttachmentACLPlugin} registered for it, else the portal
-   * {@link AclPlugin} of the same object type, else none, in which case only the
-   * document permissions apply (logged once per type).
+   * {@link AclPlugin} of the same object type, else none. A user then attaches no
+   * document to it and detaches none, while the view and edit rights of its
+   * documents are the documents' own (logged once per type).
    */
   private EntityAcl resolveEntityAcl(String entityType) {
     AttachmentACLPlugin attachmentACLPlugin = findAclPlugin(entityType);
@@ -284,7 +285,8 @@ public class AttachmentServiceImpl implements AttachmentService {
   }
 
   protected void logNoAclPlugin(String entityType) {
-    LOG.warn("No access control plugin covers attachment entity type '{}': only the document permissions apply", entityType);
+    LOG.warn("No access control plugin covers attachment entity type '{}': no user attaches a document to it or detaches one",
+             entityType);
   }
 
   protected UserACL getUserAcl() {
@@ -425,12 +427,13 @@ public class AttachmentServiceImpl implements AttachmentService {
       EntityAcl entityAcl = resolveEntityAcl(entityType);
       BooleanSupplier entityViewable = askedOnce(() -> entityAcl == null || entityAcl.canView(userIdentityId, entityId));
       BooleanSupplier entityEditable = askedOnce(() -> entityAcl == null || entityAcl.canEdit(userIdentityId, entityId));
-      BooleanSupplier entityDetachable = askedOnce(() -> entityAcl == null || entityAcl.canDetach(userIdentityId, entityId));
+      BooleanSupplier entityDetachable = askedOnce(() -> entityAcl != null && entityAcl.canDetach(userIdentityId, entityId));
       entityAttachments.forEach(attachment -> {
         String attachmentId = attachment.getId();
         boolean canView = hasDocumentRight(attachmentId, PermissionType.READ) && entityViewable.getAsBoolean();
         boolean canEdit = hasDocumentRight(attachmentId, PermissionType.SET_PROPERTY) && entityEditable.getAsBoolean();
-        boolean canDetach = hasDocumentRightToDetach(attachmentId, entityAcl) && entityDetachable.getAsBoolean();
+        boolean canDetach = entityAcl != null && hasDocumentRightToDetach(attachmentId, entityAcl)
+            && entityDetachable.getAsBoolean();
         Permission attachmentACL = new Permission(attachment.getAcl().isCanAccess(), canView, canDetach, canEdit);
         attachment.setAcl(attachmentACL);
       });
@@ -642,8 +645,9 @@ public class AttachmentServiceImpl implements AttachmentService {
 
   public boolean canDetach(long userIdentityId, String entityType, long entityId, String attachmentId) {
     EntityAcl entityAcl = resolveEntityAcl(entityType);
-    return hasDocumentRightToDetach(attachmentId, entityAcl)
-        && (entityAcl == null || entityAcl.canDetach(userIdentityId, entityId));
+    return entityAcl != null
+        && hasDocumentRightToDetach(attachmentId, entityAcl)
+        && entityAcl.canDetach(userIdentityId, entityId);
   }
 
   public boolean canEdit(long userIdentityId, String entityType, long entityId, String attachmentId) {
@@ -681,7 +685,7 @@ public class AttachmentServiceImpl implements AttachmentService {
    * read is also asked on the document the link points to
    */
   private boolean hasDocumentRightToDetach(String attachmentId, EntityAcl entityAcl) {
-    boolean readsDocument = entityAcl != null && !entityAcl.requiresJcrToDetach();
+    boolean readsDocument = !entityAcl.requiresJcrToDetach();
     return StringUtils.isBlank(attachmentId)
         || checkAttachmentJCRPermission(attachmentId,
                                         readsDocument ? PermissionType.READ : PermissionType.REMOVE,

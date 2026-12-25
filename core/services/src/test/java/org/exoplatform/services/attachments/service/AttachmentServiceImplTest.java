@@ -591,21 +591,39 @@ public class AttachmentServiceImplTest {
   }
 
   /**
-   * A type no access control covers keeps asking the right to remove the
-   * document. Mutant: asking the right to read for every type lets a reader
-   * detach the document of such a type.
+   * A type no access control covers takes no detach from a user, whatever their
+   * rights on the document.
    */
   @Test
-  public void detachOfATypeWithNoRuleStillAsksTheRightToRemoveTheDocument() throws Exception {
+  public void aTypeWithNoRuleTakesNoDetach() throws Exception {
     doCallRealMethod().when(attachmentService).canDetach(anyLong(), anyString(), anyLong(), anyString());
-    assertTrue(attachmentService.canDetach(USER_IDENTITY_ID, "workflow", ENTITY_ID, DOCUMENT_ID));
-
-    doThrow(new AccessControlException("remove")).when(session).checkPermission(DOCUMENT_PATH, PermissionType.REMOVE);
+    when(attachmentStorage.getAttachmentsByEntity(ENTITY_ID, "workflow")).thenReturn(List.of(visible(DOCUMENT_ID)));
 
     assertFalse(attachmentService.canDetach(USER_IDENTITY_ID, "workflow", ENTITY_ID, DOCUMENT_ID));
+    assertFalse(attachmentService.canDetach(USER_IDENTITY_ID, "workflow", ENTITY_ID, ""));
     assertThrows(IllegalAccessException.class,
                  () -> attachmentService.deleteAttachmentItemById(USER_IDENTITY_ID, ENTITY_ID, "workflow", DOCUMENT_ID));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.deleteAllEntityAttachments(USER_IDENTITY_ID, ENTITY_ID, "workflow"));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.updateEntityAttachments(USER_IDENTITY_ID, ENTITY_ID, "workflow", List.of()));
     verify(attachmentStorage, never()).deleteAttachmentItemByIdByEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * The files of a type with no rule are still listed, shown with the document's
+   * own view and edit rights and as not removable.
+   */
+  @Test
+  public void theFilesOfATypeWithNoRuleAreListedAsNotRemovable() throws Exception {
+    when(attachmentStorage.getAttachmentsByEntity(ENTITY_ID, "workflow")).thenReturn(List.of(visible(DOCUMENT_ID)));
+
+    List<Attachment> attachments = attachmentService.getAttachmentsByEntity(USER_IDENTITY_ID, ENTITY_ID, "workflow");
+
+    assertEquals(1, attachments.size());
+    assertTrue(attachments.get(0).getAcl().isCanView());
+    assertTrue(attachments.get(0).getAcl().isCanEdit());
+    assertFalse(attachments.get(0).getAcl().isCanDetach());
   }
 
   /**
@@ -674,22 +692,21 @@ public class AttachmentServiceImplTest {
   /**
    * The portal object type is looked up as sent, in lower case, in upper case
    * and capitalized: a mixed-case object type is covered only when sent with its
-   * own case, and is otherwise left to the document permissions. Mutant: a
-   * case-insensitive lookup of the object type makes the second link refused.
+   * own case.
    */
   @Test
   public void aMixedCaseObjectTypeIsCoveredOnlyWhenSentWithItsOwnCase() throws Exception {
     when(userAcl.hasAclPlugin("agendaEvent")).thenReturn(true);
-    when(userAcl.hasPermission("agendaEvent", "1", AclPlugin.EDIT_PERMISSION_TYPE, securityIdentity)).thenReturn(false);
-    doReturn(new Attachment()).when(attachmentService).getAttachmentByIdByEntity("agendaevent", ENTITY_ID, DOCUMENT_ID, USER_IDENTITY_ID);
+    when(userAcl.hasPermission("agendaEvent", "1", AclPlugin.EDIT_PERMISSION_TYPE, securityIdentity)).thenReturn(true);
+    doReturn(new Attachment()).when(attachmentService)
+                              .getAttachmentByIdByEntity("agendaEvent", ENTITY_ID, DOCUMENT_ID, USER_IDENTITY_ID);
+
+    attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, "agendaEvent", DOCUMENT_ID);
+    verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, "agendaEvent", DOCUMENT_ID);
 
     assertThrows(IllegalAccessException.class,
-                 () -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, "agendaEvent", DOCUMENT_ID));
-    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
-
-    attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, "agendaevent", DOCUMENT_ID);
-
-    verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, "agendaevent", DOCUMENT_ID);
+                 () -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, "agendaevent", DOCUMENT_ID));
+    verify(attachmentStorage, never()).linkAttachmentToEntity(ENTITY_ID, "agendaevent", DOCUMENT_ID);
     verify(userAcl, never()).hasPermission(eq("agendaevent"), anyString(), anyString(), any(org.exoplatform.services.security.Identity.class));
   }
 
@@ -706,24 +723,24 @@ public class AttachmentServiceImplTest {
   }
 
   /**
-   * Mutant: without the once-per-type memory the warning is logged on each
-   * call; without the fallthrough, the uncovered type is refused or checked
-   * against an object.
+   * A type no access control covers takes no attachment from a user, and is
+   * logged once.
    */
   @Test
-  public void uncoveredTypeKeepsTheDocumentPermissionsAndWarnsOnce() throws Exception {
-    Attachment linked = new Attachment();
-    doReturn(linked).when(attachmentService).getAttachmentByIdByEntity("workflow", ENTITY_ID, DOCUMENT_ID, USER_IDENTITY_ID);
+  public void aTypeWithNoRuleTakesNoAttachmentAndWarnsOnce() throws Exception {
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, "workflow", DOCUMENT_ID));
+    assertThrows(IllegalAccessException.class,
+                 () -> attachmentService.updateEntityAttachments(USER_IDENTITY_ID,
+                                                                 ENTITY_ID,
+                                                                 "Workflow",
+                                                                 List.of(DOCUMENT_ID)));
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
 
-    assertSame(linked, attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, "workflow", DOCUMENT_ID));
     assertTrue(attachmentService.canView(USER_IDENTITY_ID, "workflow", ENTITY_ID, DOCUMENT_ID));
     assertTrue(attachmentService.canEdit(USER_IDENTITY_ID, "Workflow", ENTITY_ID, DOCUMENT_ID));
-    verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, "workflow", DOCUMENT_ID);
-
     doThrow(new AccessControlException("read")).when(session).checkPermission(DOCUMENT_PATH, PermissionType.READ);
     assertFalse(attachmentService.canView(USER_IDENTITY_ID, "workflow", ENTITY_ID, DOCUMENT_ID));
-    assertThrows(ObjectNotFoundException.class,
-                 () -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, "workflow", DOCUMENT_ID));
 
     verify(attachmentService, times(1)).logNoAclPlugin("workflow");
     verify(attachmentService, times(1)).logNoAclPlugin(anyString());
@@ -746,6 +763,8 @@ public class AttachmentServiceImplTest {
 
   @Test
   public void linkIsRefusedWhenTheDocumentDoesNotExist() throws Exception {
+    attachmentService.addACLPlugin(aclPlugin);
+    when(aclPlugin.canEdit(USER_IDENTITY_ID, ENTITY_TYPE, String.valueOf(ENTITY_ID))).thenReturn(true);
     when(session.getNodeByIdentifier("missing")).thenThrow(new ItemNotFoundException("missing"));
 
     assertThrows(ObjectNotFoundException.class,
