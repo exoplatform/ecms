@@ -92,7 +92,9 @@ public interface AttachmentService {
    * @param attachmentIds list of {@link Attachment} jcr uuid.
    * @throws ObjectNotFoundException when the attachment identified by its jcr
    *           uuid is not found
-   * @throws IllegalAccessException when user is not allowed to access the entity
+   * @throws IllegalAccessException when the user is not allowed to attach a
+   *           document that the list adds to the entity, or to detach one that
+   *           it removes
    */
   void updateEntityAttachments(long userIdentityId,
                                long entityId,

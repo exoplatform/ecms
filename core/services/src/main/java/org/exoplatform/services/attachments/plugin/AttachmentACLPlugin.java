@@ -51,7 +51,7 @@ public abstract class AttachmentACLPlugin extends BaseComponentPlugin {
 
   /**
    * Checks whether the user can attach a document to the given entity, by a
-   * link or by a change of its list of attachments. It is the right to edit,
+   * link or by adding it to its list of attachments. It is the right to edit,
    * unless a plugin gives another one.
    *
    * @param identityId user technical {@link Identity} identifier

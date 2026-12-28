@@ -138,7 +138,7 @@ public class AttachmentServiceImpl implements AttachmentService {
     }
 
     // Both rights are checked before the entity type plugin prepares the link
-    checkCanEditEntity(userIdentityId, entityType, entityId);
+    checkCanAttachToEntity(userIdentityId, entityType, entityId);
     checkCanReadAttachment(attachmentId);
 
     List<String> attachmentIds = getAttachmentEntityTypePlugin(entityType).getlinkedAttachments(entityType, entityId, attachmentId);
@@ -185,7 +185,7 @@ public class AttachmentServiceImpl implements AttachmentService {
                                                  .filter(id -> !existingAttachmentsIds.contains(id) && StringUtils.isNotEmpty(id))
                                                  .toList();
     if (!newAttachmentIds.isEmpty()) {
-      checkCanEditEntity(userIdentityId, entityType, entityId);
+      checkCanAttachToEntity(userIdentityId, entityType, entityId);
       for (String newAttachmentId : newAttachmentIds) {
         checkCanReadAttachment(newAttachmentId);
       }
@@ -213,7 +213,7 @@ public class AttachmentServiceImpl implements AttachmentService {
     }
   }
 
-  private void checkCanEditEntity(long userIdentityId, String entityType, long entityId) throws IllegalAccessException {
+  private void checkCanAttachToEntity(long userIdentityId, String entityType, long entityId) throws IllegalAccessException {
     EntityAcl entityAcl = resolveEntityAcl(entityType);
     if (entityAcl != null && !entityAcl.canAttach(userIdentityId, entityId)) {
       throw new IllegalAccessException("User with identity id " + userIdentityId

@@ -122,6 +122,8 @@ public class AttachmentServiceImplTest {
 
   private final UserACL         userAcl           = mock(UserACL.class);
 
+  private final IdentityManager identityManager   = mock(IdentityManager.class);
+
   private final org.exoplatform.services.security.Identity securityIdentity =
                                                                               mock(org.exoplatform.services.security.Identity.class);
 
@@ -146,7 +148,6 @@ public class AttachmentServiceImplTest {
     // A rule that gives no right to attach of its own answers with its right to
     // edit
     doCallRealMethod().when(aclPlugin).canAttach(anyLong(), anyString(), anyString());
-    IdentityManager identityManager = mock(IdentityManager.class);
     Identity socialIdentity = mock(Identity.class);
     when(socialIdentity.getRemoteId()).thenReturn("john");
     when(identityManager.getIdentity(String.valueOf(USER_IDENTITY_ID))).thenReturn(socialIdentity);
@@ -694,14 +695,20 @@ public class AttachmentServiceImplTest {
   }
 
   /**
-   * An attachment moved while its activity is not created yet has no object to
-   * check.
+   * An id that is not positive names no object. Mutant: the portal rule grants
+   * it a right, or refuses zero only.
    */
   @Test
-  public void activityNotCreatedYetHasNoObjectToCheck() {
-    when(userAcl.hasAclPlugin("activity")).thenReturn(true);
+  public void anIdThatIsNotPositiveGetsNoRightFromThePortalRule() {
+    when(userAcl.hasPermission(anyString(), anyString(), anyString(), any(org.exoplatform.services.security.Identity.class))).thenReturn(true);
+    EntityAcl portalRule = new ObjectEntityAcl(userAcl, identityManager, "activity");
 
-    assertTrue(attachmentService.canEdit(USER_IDENTITY_ID, "activity", 0, DOCUMENT_ID));
+    for (long entityId : new long[] { 0, -1 }) {
+      assertFalse(portalRule.canView(USER_IDENTITY_ID, entityId));
+      assertFalse(portalRule.canEdit(USER_IDENTITY_ID, entityId));
+      assertFalse(portalRule.canAttach(USER_IDENTITY_ID, entityId));
+      assertFalse(portalRule.canDetach(USER_IDENTITY_ID, entityId));
+    }
     verify(userAcl, never()).hasPermission(anyString(), anyString(), anyString(), any(org.exoplatform.services.security.Identity.class));
   }
 
