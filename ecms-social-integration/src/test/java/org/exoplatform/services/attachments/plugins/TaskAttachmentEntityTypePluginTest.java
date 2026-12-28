@@ -570,6 +570,17 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
     when(taskService.getCoworker(7)).thenReturn(Set.of("mary"));
     assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
     when(taskService.getCoworker(7)).thenReturn(Set.of());
+
+    // a file its creator brings: the creator alone doesn't count, any other user still does
+    task.setCreatedBy("mary");
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7, "mary"));
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7, "john"));
+    task.setAssignee("paul");
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7, "mary"));
+    task.setAssignee("mary");
+    task.setCreatedBy("john");
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7, "mary"));
+    task.setAssignee(null);
     task.setCreatedBy(null);
 
     // a manager, then a participant, who left the space the managers name: their rights are withdrawn

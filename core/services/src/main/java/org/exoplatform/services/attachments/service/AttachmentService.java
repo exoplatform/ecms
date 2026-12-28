@@ -94,6 +94,37 @@ public interface AttachmentService {
                                     String attachmentId) throws IllegalAccessException, ObjectNotFoundException;
 
   /**
+   * Links to an entity a file its creator brought to it, which already lies in
+   * the entity's folder, <code>&lt;entity type&gt;/&lt;entity id&gt;</code> at
+   * the root of its space's drive. Unlike
+   * {@link #linkAttachmentToEntity(long, long, String, String)}, a space
+   * keeping its documents inside accepts it though the creator is not its
+   * member: the file is theirs, not a document leaving the space. The caller
+   * tells that the file is the creator's own, never one of the space's
+   * documents: it is a trusted service, and no REST endpoint calls this.
+   *
+   * @param userIdentityId the entity's creator's
+   *          {@link org.exoplatform.social.core.identity.model.Identity}
+   *          identifier
+   * @param entityId entity id
+   * @param entityType entity type
+   * @param attachmentId attachment jcr uuid to be linked
+   * @return the linked {@link Attachment}
+   * @throws IllegalAccessException when user is not allowed to edit the entity
+   * @throws ObjectNotFoundException when the attachment does not exist or the
+   *           user can't read it
+   * @throws io.meeds.social.space.security.exception.ActivityAttachmentRefusedException
+   *           when the attachment's space keeps its documents inside and the
+   *           file lies elsewhere than in the entity's folder, is a shortcut,
+   *           or someone else than the entity's creator puts the entity outside
+   *           that space: nothing is linked
+   */
+  Attachment linkCreatorAttachmentToEntity(long userIdentityId,
+                                           long entityId,
+                                           String entityType,
+                                           String attachmentId) throws IllegalAccessException, ObjectNotFoundException;
+
+  /**
    * update an existing list of attachment ids linked to a given entity.
    * 
    * @param userIdentityId user
