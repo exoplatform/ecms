@@ -47,6 +47,7 @@ import org.exoplatform.services.cms.documents.NewDocumentTemplateProvider;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentKeptInsideRefusedException;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
@@ -58,6 +59,7 @@ import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.services.log.ExoLogger;
 import org.exoplatform.services.log.Log;
 import org.exoplatform.services.wcm.core.NodeLocation;
+import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.social.core.identity.model.Identity;
 import org.exoplatform.social.core.manager.IdentityManager;
 import org.exoplatform.social.core.space.model.Space;
@@ -125,6 +127,22 @@ public class AttachmentServiceImpl implements AttachmentService {
                                            String entityType,
                                            String attachmentId) throws IllegalAccessException,
                                                                                           ObjectNotFoundException {
+    return linkAttachmentToEntity(userIdentityId, entityId, entityType, attachmentId, false);
+  }
+
+  @Override
+  public Attachment linkCreatorAttachmentToEntity(long userIdentityId,
+                                                  long entityId,
+                                                  String entityType,
+                                                  String attachmentId) throws IllegalAccessException, ObjectNotFoundException {
+    return linkAttachmentToEntity(userIdentityId, entityId, entityType, attachmentId, true);
+  }
+
+  private Attachment linkAttachmentToEntity(long userIdentityId,
+                                            long entityId,
+                                            String entityType,
+                                            String attachmentId,
+                                            boolean creatorsOwn) throws IllegalAccessException, ObjectNotFoundException {
     if (entityId <= 0) {
       throw new IllegalArgumentException("Entity Id must be positive");
     }
@@ -149,7 +167,7 @@ public class AttachmentServiceImpl implements AttachmentService {
     // Both rights are checked before the entity type plugin prepares the link
     checkCanEditEntity(userIdentityId, entityType, entityId);
     checkCanReadAttachment(entityType, attachmentId, userIdentity);
-    checkCanAttachInside(entityType, entityId, attachmentId);
+    checkCanAttachInside(entityType, entityId, attachmentId, creatorsOwn ? userIdentity.getRemoteId() : null);
 
     List<String> attachmentIds = getAttachmentEntityTypePlugin(entityType).getlinkedAttachments(entityType,
                                                                                                entityId,
@@ -204,7 +222,7 @@ public class AttachmentServiceImpl implements AttachmentService {
         checkCanReadAttachment(entityType, newAttachmentId, userIdentity);
       }
       for (String newAttachmentId : newAttachmentIds) {
-        checkCanAttachInside(entityType, entityId, newAttachmentId);
+        checkCanAttachInside(entityType, entityId, newAttachmentId, null);
       }
     }
     // delete removed attachments, except the ones the user can't see: the list
@@ -361,16 +379,27 @@ public class AttachmentServiceImpl implements AttachmentService {
    * names the spaces the entity lies in. Nobody is exempt. Read through the
    * user's session, whose read right on the attachment is checked before.
    *
+   * @param creator the user who brings a file of their own to the entity they
+   *          created, whose being outside the space then doesn't count, as long
+   *          as the file, no shortcut, lies in the entity's folder; null for
+   *          any other link
    * @throws ActivityAttachmentRefusedException when the entity lies in no
    *           space, or in another space than the document's
    */
-  private void checkCanAttachInside(String entityType, long entityId, String attachmentId) {
+  private void checkCanAttachInside(String entityType, long entityId, String attachmentId, String creator) {
     DocumentSpaceGuard guard = getDocumentSpaceGuard();
     try {
       Session session = Utils.getSession(sessionProviderService, repositoryService);
       Node attachmentNode = ((ExtendedSession) session).getNodeByIdentifier(attachmentId);
       Space space = guard.getKeptInsideSpace(attachmentNode, new HashMap<>());
-      if (space != null && !liesInSpaceAlone(getAttachmentEntityTypePlugin(entityType).getEntitySpaceIds(entityId), space)) {
+      if (space == null) {
+        return;
+      }
+      AttachmentEntityTypePlugin plugin = getAttachmentEntityTypePlugin(entityType);
+      Set<Long> entitySpaceIds = creator != null && isFileOfEntityFolder(attachmentNode, space, entityType, entityId)
+                                                                                    ? plugin.getEntitySpaceIds(entityId, creator)
+                                                                                    : plugin.getEntitySpaceIds(entityId);
+      if (!liesInSpaceAlone(entitySpaceIds, space)) {
         throw new ActivityAttachmentRefusedException(ActivityAttachmentRefusedException.KEPT_INSIDE_ATTACH,
                                                      space.getSpaceId(),
                                                      guard.getDocumentIdentifier(attachmentNode),
@@ -380,6 +409,26 @@ public class AttachmentServiceImpl implements AttachmentService {
       throw new IllegalStateException("Whether the space of attachment " + attachmentId
           + " keeps its documents inside could not be read", e);
     }
+  }
+
+  /**
+   * @return true when the node, no shortcut, whose target is another document,
+   *         lies right in the entity's folder at the root of the space's drive;
+   *         its path is read, not its folder, which the user may not read
+   */
+  private boolean isFileOfEntityFolder(Node node, Space space, String entityType, long entityId) throws RepositoryException {
+    if (node.isNodeType(NodetypeConstant.EXO_SYMLINK)) {
+      return false;
+    }
+    DriveData drive;
+    try {
+      drive = manageDriveService.getGroupDrive(space.getGroupId());
+    } catch (Exception e) {
+      throw new RepositoryException("The drive of the space " + space.getGroupId() + " can't be read", e);
+    }
+    String path = node.getPath();
+    return drive != null
+        && path.substring(0, path.lastIndexOf('/')).equals(drive.getHomePath() + "/" + entityType + "/" + entityId);
   }
 
   private static boolean liesInSpaceAlone(Set<Long> entitySpaceIds, Space space) {

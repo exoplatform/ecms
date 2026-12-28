@@ -71,6 +71,7 @@ import org.exoplatform.services.wcm.core.NodetypeConstant;
 import org.exoplatform.services.cms.documents.DocumentService;
 import org.exoplatform.services.cms.documents.security.DocumentArrival;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
+import org.exoplatform.services.cms.drives.DriveData;
 import org.exoplatform.services.cms.drives.ManageDriveService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.link.NodeFinder;
@@ -135,6 +136,8 @@ public class AttachmentServiceImplTest {
 
   private final DocumentSpaceGuard guard          = mock(DocumentSpaceGuard.class);
 
+  private final ManageDriveService manageDriveService = mock(ManageDriveService.class);
+
   private final org.exoplatform.services.security.Identity securityIdentity =
                                                                               mock(org.exoplatform.services.security.Identity.class);
 
@@ -168,7 +171,7 @@ public class AttachmentServiceImplTest {
                                                       sessionProviderService,
                                                       mock(DocumentService.class),
                                                       identityManager,
-                                                      mock(ManageDriveService.class),
+                                                      manageDriveService,
                                                       mock(NodeHierarchyCreator.class),
                                                       mock(NodeFinder.class),
                                                       linkManager));
@@ -992,6 +995,98 @@ public class AttachmentServiceImplTest {
     verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
   }
 
+  /**
+   * A file the entity's creator brought to the entity's folder is linked
+   * though its creator is no member of the space; the plain link of the same
+   * file is refused. Mutant: the creator's link asks the spaces every user
+   * decides, or the plain link leaves the creator out.
+   */
+  @Test
+  public void aFileOfTheEntitysCreatorInItsFolderIsLinkedThroughTheCreatorsLinkAlone() throws Exception {
+    AttachmentEntityTypePlugin typePlugin = creatorsFile("/Groups/spaces/hr/Documents/" + ENTITY_TYPE + "/" + ENTITY_ID + "/quote.pdf");
+    doReturn(new Attachment()).when(attachmentService).getAttachmentByIdByEntity(ENTITY_TYPE, ENTITY_ID, DOCUMENT_ID, USER_IDENTITY_ID);
+
+    assertAttachRefused(() -> attachmentService.linkAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID));
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+
+    attachmentService.linkCreatorAttachmentToEntity(USER_IDENTITY_ID, ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+
+    verify(typePlugin).getEntitySpaceIds(ENTITY_ID, "john");
+    verify(attachmentStorage).linkAttachmentToEntity(ENTITY_ID, ENTITY_TYPE, DOCUMENT_ID);
+  }
+
+  /**
+   * The creator's link refuses a document lying elsewhere in the space's
+   * drive, below the entity's folder, in another entity's or in a folder of
+   * the same name elsewhere in the drive, and a shortcut, whose target is
+   * another document; it refuses when the drive isn't found. Mutant: the
+   * place, the drive or the type of the node not read.
+   */
+  @Test
+  public void theCreatorsLinkRefusesADocumentThatIsNotAFileOfTheEntitysFolder() throws Exception {
+    String folder = "/Groups/spaces/hr/Documents/" + ENTITY_TYPE + "/" + ENTITY_ID;
+    for (String path : List.of("/Groups/spaces/hr/Documents/quote.pdf", folder + "1/quote.pdf", folder + "/sub/quote.pdf",
+                               "/Groups/spaces/hr/Documents/Archive/" + ENTITY_TYPE + "/" + ENTITY_ID + "/quote.pdf")) {
+      creatorsFile(path);
+      assertAttachRefused(() -> attachmentService.linkCreatorAttachmentToEntity(USER_IDENTITY_ID,
+                                                                                ENTITY_ID,
+                                                                                ENTITY_TYPE,
+                                                                                DOCUMENT_ID));
+    }
+    creatorsFile(folder + "/quote.pdf");
+    when(manageDriveService.getGroupDrive("/spaces/hr")).thenReturn(null);
+    assertAttachRefused(() -> attachmentService.linkCreatorAttachmentToEntity(USER_IDENTITY_ID,
+                                                                              ENTITY_ID,
+                                                                              ENTITY_TYPE,
+                                                                              DOCUMENT_ID));
+    creatorsFile(folder + "/quote.pdf");
+    when(session.getNodeByIdentifier(DOCUMENT_ID).isNodeType("exo:symlink")).thenReturn(true);
+    assertAttachRefused(() -> attachmentService.linkCreatorAttachmentToEntity(USER_IDENTITY_ID,
+                                                                              ENTITY_ID,
+                                                                              ENTITY_TYPE,
+                                                                              DOCUMENT_ID));
+
+    verify(attachmentStorage, never()).linkAttachmentToEntity(anyLong(), anyString(), anyString());
+  }
+
+  /**
+   * Another user than the creator still puts the entity outside the space, as
+   * a type whose plugin doesn't tell its creator apart does.
+   */
+  @Test
+  public void theCreatorsLinkIsRefusedWhenSomeoneElsePutsTheEntityOutsideTheSpace() throws Exception {
+    AttachmentEntityTypePlugin typePlugin = creatorsFile("/Groups/spaces/hr/Documents/" + ENTITY_TYPE + "/" + ENTITY_ID + "/quote.pdf");
+    when(typePlugin.getEntitySpaceIds(ENTITY_ID, "john")).thenReturn(Set.of(7L, AttachmentEntityTypePlugin.OUTSIDE_SPACES));
+
+    assertAttachRefused(() -> attachmentService.linkCreatorAttachmentToEntity(USER_IDENTITY_ID,
+                                                                              ENTITY_ID,
+                                                                              ENTITY_TYPE,
+                                                                              DOCUMENT_ID));
+
+    AttachmentEntityTypePlugin barePlugin = new AttachmentEntityTypePlugin() {
+      @Override
+      public Set<Long> getEntitySpaceIds(long entityId) {
+        return Set.of(7L, OUTSIDE_SPACES);
+      }
+    };
+    assertEquals(Set.of(7L, AttachmentEntityTypePlugin.OUTSIDE_SPACES), barePlugin.getEntitySpaceIds(ENTITY_ID, "john"));
+  }
+
+  /**
+   * A document of a space keeping its documents inside, at the given path,
+   * for an entity only its creator, john, puts outside that space
+   */
+  private AttachmentEntityTypePlugin creatorsFile(String path) throws Exception {
+    AttachmentEntityTypePlugin typePlugin = keptInsideTypePlugin(Set.of(7L, AttachmentEntityTypePlugin.OUTSIDE_SPACES));
+    when(typePlugin.getEntitySpaceIds(ENTITY_ID, "john")).thenReturn(Set.of(7L));
+    Node documentNode = session.getNodeByIdentifier(DOCUMENT_ID);
+    when(documentNode.getPath()).thenReturn(path);
+    DriveData drive = new DriveData();
+    drive.setHomePath("/Groups/spaces/hr/Documents");
+    when(manageDriveService.getGroupDrive("/spaces/hr")).thenReturn(drive);
+    return typePlugin;
+  }
+
   private AttachmentEntityTypePlugin keptInsideTypePlugin(Set<Long> entitySpaceIds) throws Exception {
     keptInsideDocument();
     AttachmentEntityTypePlugin typePlugin = mock(AttachmentEntityTypePlugin.class);
@@ -1005,6 +1100,7 @@ public class AttachmentServiceImplTest {
   private void keptInsideDocument() throws Exception {
     Space keptInsideSpace = new Space();
     keptInsideSpace.setId(7L);
+    keptInsideSpace.setGroupId("/spaces/hr");
     Node documentNode = session.getNodeByIdentifier(DOCUMENT_ID);
     when(guard.getKeptInsideSpace(eq(documentNode), any())).thenReturn(keptInsideSpace);
     when(guard.getDocumentIdentifier(documentNode)).thenReturn(DOCUMENT_ID);

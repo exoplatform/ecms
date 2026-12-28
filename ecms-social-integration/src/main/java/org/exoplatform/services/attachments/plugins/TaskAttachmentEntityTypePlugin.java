@@ -218,6 +218,16 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
    */
   @Override
   public Set<Long> getEntitySpaceIds(long entityId) {
+    return getEntitySpaceIds(entityId, null);
+  }
+
+  /**
+   * {@inheritDoc} Only the task's creator is left out, even when they are its
+   * assignee or a coworker too. Every other assignee or coworker counts, and
+   * so does whoever the project names.
+   */
+  @Override
+  public Set<Long> getEntitySpaceIds(long entityId, String creator) {
     try {
       TaskDto task = taskService.getTask(entityId);
       if (task == null || task.getStatus() == null || task.getStatus().getProject() == null) {
@@ -262,6 +272,10 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
         taskUsers.addAll(coworkers);
       }
       taskUsers.removeIf(StringUtils::isBlank);
+      if (creator != null && creator.equals(task.getCreatedBy())) {
+        // The file is the creator's own: their access to it takes no document out of the space
+        taskUsers.remove(creator);
+      }
       if (spaceIds.isEmpty()) {
         return Collections.emptySet();
       }

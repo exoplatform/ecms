@@ -89,6 +89,21 @@ public class AttachmentEntityTypePlugin extends BaseComponentPlugin {
   }
 
   /**
+   * Names the spaces an entity of this type lies in for a file its creator
+   * brings to it: a creator who is no member of its space doesn't put it
+   * outside that space, anyone else still does. This default makes no
+   * difference between the entity's creator and any other user.
+   *
+   * @param entityId ID of the entity
+   * @param creator the user bringing the file, who counts as any other user
+   *          when they didn't create the entity
+   * @return the spaces, as {@link #getEntitySpaceIds(long)} names them
+   */
+  public Set<Long> getEntitySpaceIds(long entityId, String creator) {
+    return getEntitySpaceIds(entityId);
+  }
+
+  /**
    * return the entity type that will be used to map the AttachmentEntityTypePlugin with the entity type
    * @return the entity type
    */
