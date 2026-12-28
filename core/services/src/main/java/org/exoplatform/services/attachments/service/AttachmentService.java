@@ -18,8 +18,10 @@ package org.exoplatform.services.attachments.service;
 
 import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.security.Identity;
 
+import java.util.Collection;
 import java.util.List;
 
 public interface AttachmentService {
@@ -176,6 +178,68 @@ public interface AttachmentService {
    * @return the registered AttachmentEntityTypePlugin
    */
   public AttachmentEntityTypePlugin getAttachmentEntityTypePlugin (String entityType);
+
+  /**
+   * Lists the links of an entity as they are committed, whatever the caller's
+   * transaction has already read, a link to a missing file included.
+   * For a caller of the platform that has made its own checks: no user's right
+   * is checked, no {@link AttachmentEntityTypePlugin} runs, nothing is
+   * broadcast, and no REST endpoint reaches it.
+   *
+   * @param entityId the entity's identifier
+   * @param entityType the entity's type, whatever its case
+   * @return the links, the newest first
+   */
+  List<AttachmentLink> getEntityAttachmentLinks(long entityId, String entityType);
+
+  /**
+   * Links a file to an entity, in a transaction of its own even when the caller
+   * has one open. A link already there is left as it is.
+   * For a caller of the platform that has made its own checks: no user's right
+   * is checked, no {@link AttachmentEntityTypePlugin} runs, nothing is
+   * broadcast, and no REST endpoint reaches it.
+   *
+   * @param entityId the entity's identifier
+   * @param entityType the entity's type, whatever its case
+   * @param attachmentId the file's identifier
+   */
+  void addEntityAttachmentLink(long entityId, String entityType, String attachmentId);
+
+  /**
+   * Removes the link of a file to an entity, the file left untouched, in a
+   * transaction of its own even when the caller has one open. A link already
+   * gone is not an error.
+   * For a caller of the platform that has made its own checks: no user's right
+   * is checked, no {@link AttachmentEntityTypePlugin} runs, nothing is
+   * broadcast, and no REST endpoint reaches it.
+   *
+   * @param entityId the entity's identifier
+   * @param entityType the entity's type, whatever its case
+   * @param attachmentId the file's identifier
+   */
+  void removeEntityAttachmentLink(long entityId, String entityType, String attachmentId);
+
+  /**
+   * Puts a file in another's place on an entity: the new link is written, and
+   * the former one and those of the given shortcuts are removed, all or none, in
+   * a transaction of its own even when the caller has one open.
+   * For a caller of the platform that has made its own checks: no user's right
+   * is checked, no {@link AttachmentEntityTypePlugin} runs, nothing is
+   * broadcast, and no REST endpoint reaches it.
+   *
+   * @param entityId the entity's identifier
+   * @param entityType the entity's type, whatever its case
+   * @param formerAttachmentId the identifier of the file replaced
+   * @param attachmentId the identifier of the file that takes its place
+   * @param shortcutIds the identifiers of the shortcuts whose links are removed
+   *          with the former file's, may be empty
+   * @return false when the former link is gone, nothing being written
+   */
+  boolean replaceEntityAttachmentLink(long entityId,
+                                      String entityType,
+                                      String formerAttachmentId,
+                                      String attachmentId,
+                                      Collection<String> shortcutIds);
 
   /**
    * Mark document as viewed
