@@ -222,8 +222,9 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
   }
 
   /**
-   * {@inheritDoc} The task's creator, assignee or coworker too, doesn't count;
-   * its other users and those its project names do.
+   * {@inheritDoc} Only the task's creator is left out, even when they are its
+   * assignee or a coworker too. Every other assignee or coworker counts, and
+   * so does whoever the project names.
    */
   @Override
   public Set<Long> getEntitySpaceIds(long entityId, String creator) {
