@@ -117,7 +117,9 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
       // no personal entry outlives that membership. The assignee and the coworkers,
       // admitted by the same rule, are not granted here: they change over the task's
       // life, and a grant taken when the file is linked would have to be revoked with
-      // them.
+      // them. A participant named by id who has left the project's spaces isn't either,
+      // unless they created the task: back in the space, they read the files linked
+      // meanwhile through its group's entry only.
       long projectId = task.getStatus().getProject().getId();
       Set<String> taskPermittedIdentities = new HashSet<>(projectService.getParticipator(projectId));
       removeWithdrawnUsers(taskPermittedIdentities, projectService.getManager(projectId));
@@ -203,16 +205,16 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
    * participators and its managers. The audience read for its attachments is
    * the identities its project names and the task's creator, assignee and
    * coworkers: those TaskAttachmentACLPlugin shows them to, the platform
-   * administrators aside. A user the project names whose rights it withdraws,
-   * having left its space ({@link ProjectDto#isMemberOfProjectSpaces}, read on
-   * the space's member rows, a disabled member's included), is no longer shown
-   * them and does not count, unless the task names them too. A user mentioned
-   * in a comment sees the task, not its attachments, and does not count. When
-   * a user of that audience holds no member row of the one space the project
-   * names, or a group the project names is no space's, the task lies in no
-   * space alone ({@link #OUTSIDE_SPACES}), as a process whose requesters go
-   * beyond its space's members (eXip 7.3.0.51, D-44). A project naming no
-   * space group, a personal one, lies in none.
+   * administrators aside. When the project's managers name a space, a user the
+   * project names by id never puts the task outside it: the project withdraws
+   * their rights once they leave it ({@link ProjectDto#isMemberOfProjectSpaces}),
+   * and a disabled one who is still a member counts as a member. A user
+   * mentioned in a comment sees the task, not its attachments, and does not
+   * count. When any other user of that audience is not a committed member of
+   * the one space the project names, or a group the project names is no
+   * space's, the task lies in no space alone ({@link #OUTSIDE_SPACES}), as a
+   * process whose requesters go beyond its space's members (eXip 7.3.0.51,
+   * D-44). A project naming no space group, a personal one, lies in none.
    */
   @Override
   public Set<Long> getEntitySpaceIds(long entityId) {
@@ -279,9 +281,9 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
    * @param projectUsers the users the project names by id
    * @param managers the project's manager entries
    * @param taskUsers the task's creator, assignee and coworkers
-   * @return true when one of these users holds no member row of the space, a
-   *         disabled member holding one, a user the project names counting only
-   *         while it keeps their rights
+   * @return true when one of these users is not a committed member of the
+   *         space, those the project names counting only when its managers name
+   *         no space
    */
   private boolean hasOutsideUser(long spaceId, Set<String> projectUsers, Set<String> managers, Set<String> taskUsers) {
     Set<String> outsiders = new HashSet<>(projectUsers);
@@ -290,34 +292,39 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
       return false;
     }
     outsiders.removeAll(getSpaceSecurityService().getCommittedMembers(spaceId, outsiders));
-    // The committed members leave out a disabled user, who is still a member
-    outsiders.removeIf(user -> holdsMemberRow(spaceId, user));
     ProjectDto project = new ProjectDto();
     project.setManager(managers);
-    // Out of the one space the project names, a user holds no membership its rule reads
+    // Without memberships, the project's rule holds only when its managers name no space
     return outsiders.stream().anyMatch(user -> taskUsers.contains(user) || project.isMemberOfProjectSpaces(new Identity(user)));
   }
 
   /**
    * Removes from a project's participants the users named by id whose rights
    * the project withdraws ({@link ProjectDto#isMemberOfProjectSpaces}), having
-   * left the spaces its managers name; none when they name no space.
+   * left the spaces its managers name; none when they name no space. A
+   * disabled user who is still a member has not left.
    */
   private void removeWithdrawnUsers(Set<String> participators, Set<String> managers) {
     ProjectDto project = new ProjectDto();
     project.setManager(managers);
+    Map<MembershipEntry, Long> managerSpaceIds = new HashMap<>();
+    for (String manager : managers) {
+      MembershipEntry entry = MembershipEntry.parse(manager);
+      Space space = entry == null ? null : getSpaceService().getSpaceByGroupId(entry.getGroup());
+      if (space != null) {
+        managerSpaceIds.put(new MembershipEntry(entry.getGroup()), space.getSpaceId());
+      }
+    }
     participators.removeIf(participator -> {
       if (participator.contains(":") || participator.startsWith("/")) {
         return false;
       }
       Set<MembershipEntry> memberships = new HashSet<>();
-      for (String manager : managers) {
-        MembershipEntry entry = MembershipEntry.parse(manager);
-        Space space = entry == null ? null : getSpaceService().getSpaceByGroupId(entry.getGroup());
-        if (space != null && holdsMemberRow(space.getSpaceId(), participator)) {
+      managerSpaceIds.forEach((entry, spaceId) -> {
+        if (holdsMemberRow(spaceId, participator)) {
           memberships.add(entry);
         }
-      }
+      });
       return !project.isMemberOfProjectSpaces(new Identity(participator, memberships));
     });
   }

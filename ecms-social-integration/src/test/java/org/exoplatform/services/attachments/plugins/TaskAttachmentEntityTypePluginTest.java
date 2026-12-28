@@ -433,7 +433,7 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
    * a right.
    */
   public void testAParticipantWhoLeftTheSpaceIsNotMadeToReadTheFile() throws Exception {
-    Set<String> participators = Set.of("member:/spaces/alpha", "john", "mary", "jack");
+    Set<String> participators = Set.of("member:/spaces/alpha", "john", "kate", "mary", "jack");
     Set<String> spaceManagers = Set.of("manager:/spaces/alpha", "paul");
     String[] read = { PermissionType.READ };
 
@@ -444,6 +444,7 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
     fixture.plugin.getlinkedAttachments("task", 7, "file-id");
     verify(fixture.node).setPermission(eq("member:/spaces/alpha"), aryEq(read));
     verify(fixture.node).setPermission(eq("john"), aryEq(read));
+    verify(fixture.node).setPermission(eq("kate"), aryEq(read));
     verify(fixture.node, never()).setPermission(eq("mary"), any());
     verify(fixture.node, never()).setPermission(eq("jack"), any());
 
@@ -462,12 +463,13 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
     verify(personal.node).setPermission(eq("mary"), aryEq(read));
   }
 
-  /** john is a member of the space alpha, jack is invited to it, mary left it. */
+  /** john is a member of the space alpha, kate manages it, jack is invited to it, mary left it. */
   private void mockAlphaRows(Fixture fixture) {
     Space alpha = new Space();
     alpha.setId(11L);
     when(fixture.spaceService.getSpaceByGroupId("/spaces/alpha")).thenReturn(alpha);
     when(fixture.spaceSecurityService.getMemberStatuses(11L, "john")).thenReturn(Set.of(SpaceMembershipStatus.MEMBER));
+    when(fixture.spaceSecurityService.getMemberStatuses(11L, "kate")).thenReturn(Set.of(SpaceMembershipStatus.MANAGER));
     when(fixture.spaceSecurityService.getMemberStatuses(11L, "jack")).thenReturn(Set.of(SpaceMembershipStatus.INVITED));
   }
 
@@ -584,13 +586,13 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
     when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("mary")));
     when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha")));
     assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
-    // a disabled user who is still a member or a manager of the space lies in it, one invited again doesn't
+    // a disabled member the project names lies in the space when its managers name it
     when(spaceSecurityService.getMemberStatuses(11L, "mary")).thenReturn(Set.of(SpaceMembershipStatus.MEMBER));
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("manager:/spaces/alpha", "mary")));
     assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+    // the task's own disabled users still put it outside
     task.setCreatedBy("mary");
-    when(spaceSecurityService.getMemberStatuses(11L, "mary")).thenReturn(Set.of(SpaceMembershipStatus.MANAGER));
-    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
-    when(spaceSecurityService.getMemberStatuses(11L, "mary")).thenReturn(Set.of(SpaceMembershipStatus.INVITED));
     assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
     task.setCreatedBy(null);
     when(projectService.getManager(3L)).thenReturn(Set.of());
