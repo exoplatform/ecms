@@ -21,6 +21,7 @@ import org.exoplatform.services.cms.documents.security.DocumentGrantOperation;
 import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
+import io.meeds.social.space.constant.SpaceMembershipStatus;
 import io.meeds.social.space.security.service.SpaceSecurityService;
 import junit.framework.TestCase;
 import org.exoplatform.services.jcr.RepositoryService;
@@ -63,9 +64,11 @@ import static org.exoplatform.services.wcm.core.NodetypeConstant.NT_FOLDER;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -421,16 +424,72 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
   }
 
   /**
+   * A participant named by id who left the space the project's managers name is
+   * not made to read the task's files (EXO-93226): one who is still a member,
+   * disabled or not, is, and so is the one who left when they created the task,
+   * or when the managers name no space.
+   * Mutants: every participant made to read, none, an invited user taken for a
+   * member, the creator who left forgotten, a project of no space withdrawing
+   * a right.
+   */
+  public void testAParticipantWhoLeftTheSpaceIsNotMadeToReadTheFile() throws Exception {
+    Set<String> participators = Set.of("member:/spaces/alpha", "john", "kate", "mary", "jack");
+    Set<String> spaceManagers = Set.of("manager:/spaces/alpha", "paul");
+    String[] read = { PermissionType.READ };
+
+    Fixture fixture = new Fixture(null);
+    mockAlphaRows(fixture);
+    when(fixture.projectService.getParticipator(3L)).thenReturn(participators);
+    when(fixture.projectService.getManager(3L)).thenReturn(spaceManagers);
+    fixture.plugin.getlinkedAttachments("task", 7, "file-id");
+    verify(fixture.node).setPermission(eq("member:/spaces/alpha"), aryEq(read));
+    verify(fixture.node).setPermission(eq("john"), aryEq(read));
+    verify(fixture.node).setPermission(eq("kate"), aryEq(read));
+    verify(fixture.node, never()).setPermission(eq("mary"), any());
+    verify(fixture.node, never()).setPermission(eq("jack"), any());
+
+    Fixture creator = new Fixture("mary");
+    mockAlphaRows(creator);
+    when(creator.projectService.getParticipator(3L)).thenReturn(participators);
+    when(creator.projectService.getManager(3L)).thenReturn(spaceManagers);
+    creator.plugin.getlinkedAttachments("task", 7, "file-id");
+    verify(creator.node).setPermission(eq("mary"), aryEq(read));
+    verify(creator.node, never()).setPermission(eq("jack"), any());
+
+    Fixture personal = new Fixture(null);
+    when(personal.projectService.getParticipator(3L)).thenReturn(participators);
+    when(personal.projectService.getManager(3L)).thenReturn(Set.of("paul"));
+    personal.plugin.getlinkedAttachments("task", 7, "file-id");
+    verify(personal.node).setPermission(eq("mary"), aryEq(read));
+  }
+
+  /** john is a member of the space alpha, kate manages it, jack is invited to it, mary left it. */
+  private void mockAlphaRows(Fixture fixture) {
+    Space alpha = new Space();
+    alpha.setId(11L);
+    when(fixture.spaceService.getSpaceByGroupId("/spaces/alpha")).thenReturn(alpha);
+    when(fixture.spaceSecurityService.getMemberStatuses(11L, "john")).thenReturn(Set.of(SpaceMembershipStatus.MEMBER));
+    when(fixture.spaceSecurityService.getMemberStatuses(11L, "kate")).thenReturn(Set.of(SpaceMembershipStatus.MANAGER));
+    when(fixture.spaceSecurityService.getMemberStatuses(11L, "jack")).thenReturn(Set.of(SpaceMembershipStatus.INVITED));
+  }
+
+  /**
    * A task lies in the spaces its project's participators and managers name by
    * their space group; a user the project names who is not a committed member
    * of the one space named, or a group that is no space's, makes it lie in no
    * space alone, as D-44 rules for a process (eXip 7.3.0.51). A personal
    * project lies in none, and a task, or a membership, that cannot be read
-   * lies in none. The task's creator, assignee and coworkers count too.
-   * Mutants: every participator group looked up as a space, the managers left
-   * out, the task's creator, assignee and coworkers left out, the users'
-   * membership not read, a group that is no space's ignored, the read failure
-   * rethrown.
+   * lies in none. The task's creator, assignee and coworkers count too. A
+   * manager or a participant named by id who left the space its managers name
+   * no longer counts (EXO-93226), unless the task names them. A disabled
+   * member the project names counts as a member when its managers name a space;
+   * otherwise, or when the task names them, they count as outside.
+   * Mutants: a disabled member counted as outside, or as a member in every
+   * case, a user who left still counted, or not counted though the task names
+   * them or though the managers name no space, every participator group looked
+   * up as a space, the managers left out, the task's creator, assignee and
+   * coworkers left out, the users' membership not read, a group that is no
+   * space's ignored, the read failure rethrown.
    */
   public void testATaskLiesInTheSpacesOfItsProjectsSpaceGroups() throws Exception {
     TaskService taskService = mock(TaskService.class);
@@ -513,6 +572,32 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
     when(taskService.getCoworker(7)).thenReturn(Set.of());
     task.setCreatedBy(null);
 
+    // a manager, then a participant, who left the space the managers name: their rights are withdrawn
+    when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("manager:/spaces/alpha", "mary")));
+    task.setCreatedBy("john");
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+    when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("manager:/spaces/alpha")));
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha", "mary")));
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+    // the same user counts as the task's creator
+    task.setCreatedBy("mary");
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    task.setCreatedBy(null);
+    // managers naming no space withdraw no right
+    when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("mary")));
+    when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha")));
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    // a disabled member the project names lies in the space when its managers name it
+    when(spaceSecurityService.getMemberStatuses(11L, "mary")).thenReturn(Set.of(SpaceMembershipStatus.MEMBER));
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    when(projectService.getManager(3L)).thenReturn(new HashSet<>(List.of("manager:/spaces/alpha", "mary")));
+    assertEquals(Set.of(11L), plugin.getEntitySpaceIds(7));
+    // the task's own disabled users still put it outside
+    task.setCreatedBy("mary");
+    assertEquals(Set.of(11L, outside), plugin.getEntitySpaceIds(7));
+    task.setCreatedBy(null);
+    when(projectService.getManager(3L)).thenReturn(Set.of());
+
     // a personal project
     when(projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("john", "mary")));
     assertEquals(Set.of(), plugin.getEntitySpaceIds(7));
@@ -547,6 +632,10 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
     final boolean grantAllowed;
 
     final DocumentSpaceGuard             guard            = mock(DocumentSpaceGuard.class);
+
+    final SpaceService                   spaceService     = mock(SpaceService.class);
+
+    final SpaceSecurityService           spaceSecurityService = mock(SpaceSecurityService.class);
 
     Fixture(String taskCreator) throws Exception {
       this(taskCreator, taskCreator == null ? null : new Identity(taskCreator));
@@ -617,15 +706,17 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
       if (taskCreator != null) {
         when(identityRegistry.getIdentity(taskCreator)).thenReturn(creatorIdentity);
       }
-      plugin = newPlugin(taskService,
-                         projectService,
-                         nodeHierarchyCreator,
-                         sessionProviderService,
-                         repositoryService,
-                         identityRegistry,
-                         authenticator,
-                         grantAllowed,
-                         guard);
+      plugin = spy(newPlugin(taskService,
+                             projectService,
+                             nodeHierarchyCreator,
+                             sessionProviderService,
+                             repositoryService,
+                             identityRegistry,
+                             authenticator,
+                             grantAllowed,
+                             guard));
+      doReturn(spaceService).when(plugin).getSpaceService();
+      doReturn(spaceSecurityService).when(plugin).getSpaceSecurityService();
     }
   }
 
