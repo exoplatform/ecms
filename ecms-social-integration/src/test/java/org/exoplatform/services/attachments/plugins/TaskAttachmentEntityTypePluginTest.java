@@ -482,12 +482,13 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
    * lies in none. The task's creator, assignee and coworkers count too. A
    * manager or a participant named by id who left the space its managers name
    * no longer counts (EXO-93226), unless the task names them. A disabled
-   * member counts as a member.
-   * Mutants: a disabled member counted as outside, an invited user as a
-   * member, a user who left still counted, or not counted though the task
-   * names them or though the managers name no space, every participator group
-   * looked up as a space, the managers left out, the task's creator, assignee
-   * and coworkers left out, the users' membership not read, a group that is no
+   * member the project names counts as a member when its managers name a space;
+   * otherwise, or when the task names them, they count as outside.
+   * Mutants: a disabled member counted as outside, or as a member in every
+   * case, a user who left still counted, or not counted though the task names
+   * them or though the managers name no space, every participator group looked
+   * up as a space, the managers left out, the task's creator, assignee and
+   * coworkers left out, the users' membership not read, a group that is no
    * space's ignored, the read failure rethrown.
    */
   public void testATaskLiesInTheSpacesOfItsProjectsSpaceGroups() throws Exception {
