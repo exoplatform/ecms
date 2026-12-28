@@ -150,8 +150,10 @@ public interface TrashService {
 
   /**
    * Drops an identity from the read access kept for the restore of a node of
-   * the trash. A checked-in node is checked out first, at once; the change is
-   * left unsaved.
+   * the trash, and forgets the mixin once the node keeps neither a reader nor
+   * a space. A node that keeps no access is left as it is; any other node is
+   * checked out first, at once, when it is checked in. The change is left
+   * unsaved.
    *
    * @param node a node of the trash
    * @param identity the identity no longer to be given the read access
@@ -170,6 +172,19 @@ public interface TrashService {
    * @throws RepositoryException when the node cannot keep it
    */
   public void keepSpaceShare(Node node, String spaceGroupId) throws RepositoryException;
+
+  /**
+   * Drops a space from the shares kept for the restore of a node of the
+   * trash, and forgets the mixin once the node keeps neither a reader nor a
+   * space. A node that keeps no access is left as it is; any other node is
+   * checked out first, at once, when it is checked in. The change is left
+   * unsaved.
+   *
+   * @param node a node of the trash
+   * @param spaceGroupId the group id of the space no longer to be shared with
+   * @throws RepositoryException when the node cannot drop it
+   */
+  public void dropSpaceShare(Node node, String spaceGroupId) throws RepositoryException;
 
   /**
    * Gives a restored node, and each node it holds, the access kept for it
