@@ -24,9 +24,9 @@ import org.exoplatform.social.core.manager.IdentityManager;
 
 /**
  * The portal {@link AclPlugin} of an object type: view is VIEW, edit is EDIT
- * and detach is EDIT as well, since DELETE is the right to delete the object
- * itself. An entity that is not created yet (no positive id) has no object to
- * check.
+ * and attach and detach are EDIT as well, since DELETE is the right to delete
+ * the object itself. An id that is not positive names no object: every right is
+ * refused.
  */
 final class ObjectEntityAcl implements EntityAcl {
   private final UserACL         acl;
@@ -52,6 +52,11 @@ final class ObjectEntityAcl implements EntityAcl {
   }
 
   @Override
+  public boolean canAttach(long userIdentityId, long entityId) {
+    return hasPermission(userIdentityId, entityId, AclPlugin.EDIT_PERMISSION_TYPE);
+  }
+
+  @Override
   public boolean canDetach(long userIdentityId, long entityId) {
     return hasPermission(userIdentityId, entityId, AclPlugin.EDIT_PERMISSION_TYPE);
   }
@@ -63,7 +68,7 @@ final class ObjectEntityAcl implements EntityAcl {
 
   private boolean hasPermission(long userIdentityId, long entityId, String permissionType) {
     if (entityId <= 0) {
-      return true;
+      return false;
     }
     Identity socialIdentity = identityManager.getIdentity(String.valueOf(userIdentityId));
     if (socialIdentity == null) {
