@@ -33,6 +33,7 @@ import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.portal.config.UserACL;
 import org.exoplatform.services.attachments.model.Permission;
 import org.exoplatform.services.attachments.model.Attachment;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.plugin.AttachmentACLPlugin;
 import org.exoplatform.services.attachments.storage.AttachmentStorage;
 import org.exoplatform.services.attachments.utils.EntityBuilder;
@@ -734,6 +735,34 @@ public class AttachmentServiceImpl implements AttachmentService {
   }
 
   @Override
+  public List<AttachmentLink> getEntityAttachmentLinks(long entityId, String entityType) {
+    checkLinkArguments(entityId, entityType);
+    return attachmentStorage.getEntityLinks(entityId, entityType);
+  }
+
+  @Override
+  public void addEntityAttachmentLink(long entityId, String entityType, String attachmentId) {
+    checkLinkArguments(entityId, entityType, attachmentId);
+    attachmentStorage.addEntityLink(entityId, entityType, attachmentId);
+  }
+
+  @Override
+  public void removeEntityAttachmentLink(long entityId, String entityType, String attachmentId) {
+    checkLinkArguments(entityId, entityType, attachmentId);
+    attachmentStorage.removeEntityLink(entityId, entityType, attachmentId);
+  }
+
+  @Override
+  public boolean replaceEntityAttachmentLink(long entityId,
+                                             String entityType,
+                                             String formerAttachmentId,
+                                             String attachmentId,
+                                             Collection<String> shortcutIds) {
+    checkLinkArguments(entityId, entityType, formerAttachmentId, attachmentId);
+    return attachmentStorage.replaceEntityLink(entityId, entityType, formerAttachmentId, attachmentId, shortcutIds);
+  }
+
+  @Override
   public long markAttachmentAsViewed(String nodeId, String viewer) {
     long views = 0L;
     try {
@@ -743,5 +772,17 @@ public class AttachmentServiceImpl implements AttachmentService {
       LOG.error("Error while marking document as viewed {}", nodeId, e);
     }
     return views;
+  }
+
+  private void checkLinkArguments(long entityId, String entityType, String... attachmentIds) {
+    if (entityId <= 0) {
+      throw new IllegalArgumentException("Entity Id must be positive");
+    }
+    if (StringUtils.isBlank(entityType)) {
+      throw new IllegalArgumentException("Entity type is mandatory");
+    }
+    if (StringUtils.isAnyBlank(attachmentIds)) {
+      throw new IllegalArgumentException("Attachment id is mandatory");
+    }
   }
 }

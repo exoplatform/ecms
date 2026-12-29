@@ -25,6 +25,7 @@ import org.junit.runners.Suite.SuiteClasses;
 import org.exoplatform.commons.testing.BaseExoContainerTestSuite;
 import org.exoplatform.commons.testing.ConfigTestCase;
 import org.exoplatform.ecm.webui.TestUtils;
+import org.exoplatform.services.attachments.dao.AttachmentLinksDAOTest;
 import org.exoplatform.services.attachments.listener.AttachmentViewListenerTest;
 import org.exoplatform.services.attachments.listener.NoteAttachmentUpdateListenerTest;
 import org.exoplatform.services.attachments.listener.TestUpdateContentPermissionsListenerAccessList;
@@ -124,6 +125,7 @@ import org.exoplatform.services.wcm.utils.WCMCoreUtilsTest;
   AttachmentServiceImplTest.class,
   EntityBuilderTest.class,
   AttachmentStorageImplTest.class,
+  AttachmentLinksDAOTest.class,
   NoteAttachmentUpdateListenerTest.class,
   UpdateContentPermissionsListenerTest.class,
   TestUpdateContentPermissionsListenerAccessList.class,
