@@ -187,6 +187,10 @@ public class TestWebDavUncheckoutAccessList extends BaseWCMTestCase {
   }
 
   public void testARemovedPrivateListStaysRemoved() throws Exception {
+    // Once its own list is removed, the canceller edits the document through its folder's list
+    folder.addMixin("exo:privilegeable");
+    ((ExtendedNode) folder).setPermissions(Map.of(CANCELLER, EDIT, EDITOR, READ));
+    session.save();
     Node document = addVersionedFile("list-removed.txt");
     document.addMixin("exo:privilegeable");
     ((ExtendedNode) document).setPermissions(Map.of(CANCELLER, EDIT, MEMBER, READ));
