@@ -20,6 +20,7 @@ import org.exoplatform.commons.exception.ObjectNotFoundException;
 import org.exoplatform.services.attachments.dao.AttachmentDAO;
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentContextEntity;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 import org.exoplatform.services.attachments.utils.EntityBuilder;
 import org.exoplatform.services.attachments.utils.Utils;
 import org.exoplatform.services.cms.documents.DocumentService;
@@ -36,6 +37,7 @@ import javax.jcr.PathNotFoundException;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -169,6 +171,39 @@ public class AttachmentStorageImpl implements AttachmentStorage {
                                                                                        entityType.toUpperCase(),
                                                                                        attachmentId);
     attachmentDAO.delete(attachmentEntity);
+  }
+
+  @Override
+  public List<AttachmentLink> getEntityLinks(long entityId, String entityType) {
+    List<AttachmentContextEntity> links = new ArrayList<>(attachmentDAO.findCommittedLinks(entityId, entityType.toUpperCase()));
+    Utils.sortAttachmentsByDate(links);
+    return links.stream()
+                .map(link -> new AttachmentLink(link.getId(), link.getAttachmentId(), link.getEntityId(), link.getEntityType()))
+                .toList();
+  }
+
+  @Override
+  public void addEntityLink(long entityId, String entityType, String attachmentId) {
+    attachmentDAO.linkInOwnTransaction(entityId, entityType.toUpperCase(), attachmentId, System.currentTimeMillis());
+  }
+
+  @Override
+  public void removeEntityLink(long entityId, String entityType, String attachmentId) {
+    attachmentDAO.unlinkInOwnTransaction(entityId, entityType.toUpperCase(), attachmentId);
+  }
+
+  @Override
+  public boolean replaceEntityLink(long entityId,
+                                   String entityType,
+                                   String formerAttachmentId,
+                                   String attachmentId,
+                                   Collection<String> shortcutIds) {
+    return attachmentDAO.replaceInOwnTransaction(entityId,
+                                                 entityType.toUpperCase(),
+                                                 formerAttachmentId,
+                                                 attachmentId,
+                                                 shortcutIds,
+                                                 System.currentTimeMillis());
   }
 
   private boolean checkAttachmentNodeExistence(Session session, String attachmentId) throws RepositoryException {

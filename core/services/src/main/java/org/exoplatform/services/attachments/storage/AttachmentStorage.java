@@ -18,8 +18,10 @@ package org.exoplatform.services.attachments.storage;
 
 import org.exoplatform.services.attachments.model.Attachment;
 import org.exoplatform.services.attachments.model.AttachmentContextEntity;
+import org.exoplatform.services.attachments.model.AttachmentLink;
 
 import javax.jcr.Session;
+import java.util.Collection;
 import java.util.List;
 
 public interface AttachmentStorage {
@@ -43,5 +45,49 @@ public interface AttachmentStorage {
   void deleteAllEntityAttachments(AttachmentContextEntity attachmentContextEntity);
 
   void deleteAttachmentItemByIdByEntity(long entityId, String entityType, String attachmentId);
+
+  /**
+   * @param entityId the entity's identifier
+   * @param entityType the entity's type, whatever its case
+   * @return the entity's links as they are committed, the newest first
+   */
+  List<AttachmentLink> getEntityLinks(long entityId, String entityType);
+
+  /**
+   * Links a file to an entity, committed apart from the caller's transaction; a
+   * link already there is left as it is.
+   *
+   * @param entityId the entity's identifier
+   * @param entityType the entity's type, whatever its case
+   * @param attachmentId the file's identifier
+   */
+  void addEntityLink(long entityId, String entityType, String attachmentId);
+
+  /**
+   * Removes the link of a file to an entity, if it is there, committed apart
+   * from the caller's transaction.
+   *
+   * @param entityId the entity's identifier
+   * @param entityType the entity's type, whatever its case
+   * @param attachmentId the file's identifier
+   */
+  void removeEntityLink(long entityId, String entityType, String attachmentId);
+
+  /**
+   * Puts a file in another's place on an entity, in one transaction apart from
+   * the caller's.
+   *
+   * @param entityId the entity's identifier
+   * @param entityType the entity's type, whatever its case
+   * @param formerAttachmentId the identifier of the file replaced
+   * @param attachmentId the identifier of the file that takes its place
+   * @param shortcutIds the identifiers of the shortcuts whose links go too
+   * @return false when the former link is gone, nothing being written
+   */
+  boolean replaceEntityLink(long entityId,
+                            String entityType,
+                            String formerAttachmentId,
+                            String attachmentId,
+                            Collection<String> shortcutIds);
 
 }
