@@ -39,6 +39,11 @@ final class PluginEntityAcl implements EntityAcl {
   }
 
   @Override
+  public boolean canAttach(long userIdentityId, long entityId) {
+    return plugin.canAttach(userIdentityId, plugin.getEntityType(), String.valueOf(entityId));
+  }
+
+  @Override
   public boolean canDetach(long userIdentityId, long entityId) {
     return plugin.canDetach(userIdentityId, plugin.getEntityType(), String.valueOf(entityId));
   }
