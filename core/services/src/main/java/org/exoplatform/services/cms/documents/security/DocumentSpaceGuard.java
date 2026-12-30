@@ -84,18 +84,40 @@ public class DocumentSpaceGuard {
 
   private final RepositoryService repositoryService;
 
+  private final DocumentAccessRuleService accessRuleService;
+
+  /**
+   * A guard that no application's rule completes.
+   */
   public DocumentSpaceGuard(SpaceService spaceService,
                             SpaceSecurityService spaceSecurityService,
                             NodeHierarchyCreator nodeHierarchyCreator,
                             LinkManager linkManager,
                             TrashService trashService,
                             RepositoryService repositoryService) {
+    this(spaceService,
+         spaceSecurityService,
+         nodeHierarchyCreator,
+         linkManager,
+         trashService,
+         repositoryService,
+         new DocumentAccessRuleService());
+  }
+
+  public DocumentSpaceGuard(SpaceService spaceService,
+                            SpaceSecurityService spaceSecurityService,
+                            NodeHierarchyCreator nodeHierarchyCreator,
+                            LinkManager linkManager,
+                            TrashService trashService,
+                            RepositoryService repositoryService,
+                            DocumentAccessRuleService accessRuleService) {
     this.spaceService = spaceService;
     this.spaceSecurityService = spaceSecurityService;
     this.nodeHierarchyCreator = nodeHierarchyCreator;
     this.linkManager = linkManager;
     this.trashService = trashService;
     this.repositoryService = repositoryService;
+    this.accessRuleService = accessRuleService;
   }
 
   /**
@@ -107,7 +129,8 @@ public class DocumentSpaceGuard {
                                   CommonsUtils.getService(NodeHierarchyCreator.class),
                                   CommonsUtils.getService(LinkManager.class),
                                   CommonsUtils.getService(TrashService.class),
-                                  CommonsUtils.getService(RepositoryService.class));
+                                  CommonsUtils.getService(RepositoryService.class),
+                                  CommonsUtils.getService(DocumentAccessRuleService.class));
   }
 
   /**
@@ -125,21 +148,35 @@ public class DocumentSpaceGuard {
    *           node cannot be read: the caller fails closed
    */
   public Space getDocumentSpace(Node node) throws RepositoryException {
-    Node document = node;
-    if (document.isNodeType("nt:frozenNode")) {
-      String versionableId = document.getProperty("jcr:frozenUuid").getString();
-      document = ((ExtendedSession) document.getSession()).getNodeByIdentifier(versionableId);
-    }
-    if (linkManager.isLink(document)) {
-      document = linkManager.getTarget(document, true);
-    }
-    String path = getStoredPath(document);
+    String path = getStoredPath(getStoredDocument(node));
     String spacesRoot = nodeHierarchyCreator.getJcrPath(BasePath.CMS_GROUPS_PATH) + SPACES_SEGMENT;
     if (path == null || !path.startsWith(spacesRoot)) {
       return null;
     }
     String groupName = StringUtils.substringBefore(path.substring(spacesRoot.length()), "/");
     return StringUtils.isBlank(groupName) ? null : spaceService.getSpaceByGroupId(SPACES_SEGMENT + groupName);
+  }
+
+  /**
+   * Asks the applications' rules whether one of them alone gives access to the
+   * document, found as {@link #getDocumentSpace} finds it. It is asked before
+   * the document's space, which a document such a rule governs may not have.
+   *
+   * @param node a document, a version, a symlink or a folder
+   * @return the code of the refusal, the key of its label, or null when the
+   *         access to the document may be changed as its space lets it
+   * @throws RepositoryException when it can't be decided: the caller fails
+   *           closed
+   */
+  public String getAccessRuleRefusal(Node node) throws RepositoryException {
+    Node document = getStoredDocument(node);
+    try {
+      return accessRuleService.getRefusalCode(document.getSession().getWorkspace().getName(), getStoredPath(document));
+    } catch (RepositoryException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new RepositoryException("The access rules of a document can't be read", e);
+    }
   }
 
   /**
@@ -157,6 +194,8 @@ public class DocumentSpaceGuard {
    * the document's access list under its space's "Limit Access Management"
    * setting. A refusal is logged with its channel; a document whose space or
    * settings cannot be read is refused.
+   * A document that an application's rule alone gives access to is refused
+   * before it, whatever its space.
    *
    * @param document a document, a version, a symlink or a folder
    * @param username the user changing the access list
@@ -175,6 +214,8 @@ public class DocumentSpaceGuard {
    * {@link #canManageAccess}, then "Keep documents inside the space", which
    * refuses every such change. A refusal is logged with its channel; a document
    * whose space or settings cannot be read is refused.
+   * A document that an application's rule alone gives access to is refused
+   * before them, whatever its space.
    *
    * @param document a document, a version, a symlink or a folder
    * @param username the user changing the access list
@@ -188,8 +229,12 @@ public class DocumentSpaceGuard {
 
   private String getAccessChangeRefusal(Node document, String username, String channel, boolean keptInsideRefuses) {
     try {
+      String ruleRefusal = getAccessRuleRefusal(document);
       Space space = getDocumentSpace(document);
-      if (space == null) {
+      if (ruleRefusal != null) {
+        reportRefusal(space, document, username, channel);
+        return ruleRefusal;
+      } else if (space == null) {
         return null;
       }
       SpaceSecuritySettings settings = spaceSecurityService.getSettings(space.getSpaceId());
@@ -201,17 +246,21 @@ public class DocumentSpaceGuard {
       } else {
         return null;
       }
-      if (channel != null) {
-        SpaceSecurityAudit.actionRefused(space.getSpaceId(),
-                                         ((ExtendedNode) document).getIdentifier(),
-                                         CHANGE_PERMISSIONS_ACTION,
-                                         username,
-                                         channel);
-      }
+      reportRefusal(space, document, username, channel);
       return refusal;
     } catch (Exception e) {
       LOG.warn("Access list change refused: the document's space settings could not be read", e);
       return ACCESS_MANAGEMENT_LIMITED;
+    }
+  }
+
+  private void reportRefusal(Space space, Node document, String username, String channel) throws RepositoryException {
+    if (channel != null) {
+      SpaceSecurityAudit.actionRefused(space == null ? 0 : space.getSpaceId(),
+                                       ((ExtendedNode) document).getIdentifier(),
+                                       CHANGE_PERMISSIONS_ACTION,
+                                       username,
+                                       channel);
     }
   }
 
@@ -272,6 +321,22 @@ public class DocumentSpaceGuard {
       }
     }
     node.save();
+  }
+
+  /**
+   * @return the versionable node of a version, the target of a symlink, or the
+   *         node itself
+   */
+  private Node getStoredDocument(Node node) throws RepositoryException {
+    Node document = node;
+    if (document.isNodeType("nt:frozenNode")) {
+      String versionableId = document.getProperty("jcr:frozenUuid").getString();
+      document = ((ExtendedSession) document.getSession()).getNodeByIdentifier(versionableId);
+    }
+    if (linkManager.isLink(document)) {
+      document = linkManager.getTarget(document, true);
+    }
+    return document;
   }
 
   private String getStoredPath(Node document) throws RepositoryException {

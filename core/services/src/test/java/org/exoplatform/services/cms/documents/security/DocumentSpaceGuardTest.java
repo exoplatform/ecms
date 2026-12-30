@@ -20,6 +20,7 @@ package org.exoplatform.services.cms.documents.security;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -69,6 +70,10 @@ import io.meeds.social.space.security.service.SpaceSecurityService;
 @RunWith(MockitoJUnitRunner.class)
 public class DocumentSpaceGuardTest {
 
+  private static final String           RULE_CODE     = "documents.access.rule";
+
+  private static final String           RULED_PATH    = "/Groups/spaces/marketing/Documents/ruled/a.docx";
+
   private static final String           DOCUMENT_PATH = "/Groups/spaces/marketing/Documents/a.docx";
 
   @Mock
@@ -89,6 +94,8 @@ public class DocumentSpaceGuardTest {
   @Mock
   private RepositoryService             repositoryService;
 
+  private final DocumentAccessRuleService accessRuleService = new DocumentAccessRuleService();
+
   private MockedStatic<SpaceSecurityAudit> audit;
 
   private DocumentSpaceGuard            guard;
@@ -103,7 +110,8 @@ public class DocumentSpaceGuardTest {
                                        nodeHierarchyCreator,
                                        linkManager,
                                        trashService,
-                                       repositoryService));
+                                       repositoryService,
+                                       accessRuleService));
     ExtendedNode trashHome = mock(ExtendedNode.class);
     lenient().when(trashHome.getPath()).thenReturn("/Trash");
     lenient().when(trashService.getTrashHomeNode()).thenReturn(trashHome);
@@ -354,6 +362,60 @@ public class DocumentSpaceGuardTest {
     assertFalse(guard.canManageAccess(node(DOCUMENT_PATH), "root", "legacyWebDAV"));
   }
 
+  /**
+   * A rule refuses every grant and every change, before the space's settings
+   * are read, to a user they would let through.
+   */
+  @Test
+  public void testARuleRefusesBeforeTheSpaceSettings() throws Exception {
+    addRule();
+    ExtendedNode document = node(RULED_PATH);
+
+    assertEquals(RULE_CODE, guard.getAccessListChangeRefusal(document, "root", "legacyWebDAV"));
+    assertFalse(guard.canManageAccess(document, "root", null));
+    assertFalse(guard.newGrantOperation("root", DocumentGrantOperation.SOURCE_NEWS).canGrant(document, "*:/spaces/target"));
+
+    verify(spaceSecurityService, never()).getSettings(anyLong());
+    audit.verify(() -> SpaceSecurityAudit.actionRefused(5L, "id", "changePermissions", "root", "legacyWebDAV"), times(1));
+    audit.verify(() -> SpaceSecurityAudit.grantSkipped(5L, "id", "*:/spaces/target", "news"), times(1));
+  }
+
+  /** Mutation: ask the rule once the space is found and this test fails. */
+  @Test
+  public void testARuleRefusesADocumentOfNoSpace() throws Exception {
+    addRule();
+    ExtendedNode document = node("/Users/m___/ma___/mar___/mary/Public/ruled/a.docx");
+
+    assertEquals(RULE_CODE, guard.getAccessListChangeRefusal(document, "mary", "legacyWebDAV"));
+    assertFalse(guard.newGrantOperation("mary", DocumentGrantOperation.SOURCE_ACTIVITY_POST).canGrant(document, "any"));
+  }
+
+  @Test
+  public void testARuleIsAskedOnTheStoredDocument() throws Exception {
+    addRule();
+    ExtendedNode target = node(RULED_PATH);
+    ExtendedNode link = node("/Groups/spaces/other/Documents/a.docx");
+    when(linkManager.isLink(link)).thenReturn(true);
+    when(linkManager.getTarget(link, true)).thenReturn(target);
+    assertEquals(RULE_CODE, guard.getAccessRuleRefusal(link));
+
+    ExtendedNode trashed = node("/Trash/a.docx");
+    doReturn(RULED_PATH).when(guard).getRestorePath("collaboration", "/Trash/a.docx");
+    assertEquals(RULE_CODE, guard.getAccessRuleRefusal(trashed));
+
+    assertNull(guard.getAccessRuleRefusal(node(DOCUMENT_PATH)));
+  }
+
+  @Test
+  public void testARuleThatCannotBeReadRefuses() throws Exception {
+    addRule();
+    ExtendedNode document = node("/Users/m___/ma___/mar___/mary/Public/unreadable/a.docx");
+
+    assertThrows(RepositoryException.class, () -> guard.getAccessRuleRefusal(document));
+    assertEquals(DocumentSpaceGuard.ACCESS_MANAGEMENT_LIMITED, guard.getAccessListChangeRefusal(document, "mary", null));
+    assertFalse(guard.newGrantOperation("mary", DocumentGrantOperation.SOURCE_TASK).canGrant(document, "john"));
+  }
+
   private ExtendedNode nodeInWorkspace(String path) throws Exception {
     ExtendedNode node = node(path);
     ExtendedSession session = mock(ExtendedSession.class);
@@ -368,7 +430,28 @@ public class DocumentSpaceGuardTest {
     ExtendedNode node = mock(ExtendedNode.class);
     lenient().when(node.getPath()).thenReturn(path);
     lenient().when(node.getIdentifier()).thenReturn("id");
+    ExtendedSession session = mock(ExtendedSession.class);
+    Workspace workspace = mock(Workspace.class);
+    lenient().when(workspace.getName()).thenReturn("collaboration");
+    lenient().when(session.getWorkspace()).thenReturn(workspace);
+    lenient().when(node.getSession()).thenReturn(session);
     return node;
+  }
+
+  /**
+   * Adds a rule that governs the documents below /Groups/spaces/marketing/Documents/ruled
+   * and /Users/ruled.
+   */
+  private void addRule() {
+    accessRuleService.addPlugin(new DocumentAccessRulePlugin() {
+      @Override
+      public String getRefusalCode(String workspace, String path) throws Exception {
+        if (path.contains("unreadable")) {
+          throw new IllegalStateException("unreadable");
+        }
+        return "collaboration".equals(workspace) && path.contains("/ruled/") ? RULE_CODE : null;
+      }
+    });
   }
 
 }
