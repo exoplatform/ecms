@@ -7,6 +7,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
@@ -25,6 +26,8 @@ import org.exoplatform.container.xml.ComponentPlugin;
 import org.exoplatform.container.xml.ExternalComponentPlugins;
 import org.exoplatform.container.xml.PropertiesParam;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentAccessRulePlugin;
+import org.exoplatform.services.cms.documents.security.DocumentAccessRuleService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.cms.relations.RelationsService;
 import org.exoplatform.services.jcr.access.PermissionType;
@@ -556,6 +559,43 @@ public class TestTrashService extends BaseWCMTestCase {
     assertTrue("a space still to share keeps the mixin", trashed.isNodeType(TrashService.EXO_RESTORE_ACCESS));
 
     trashNode.remove();
+    session.save();
+  }
+
+  /**
+   * A document that an application's rule governs is given back nothing it
+   * kept, which it forgets. Mutation: don't ask the rules and this test fails.
+   */
+  public void testARestoredDocumentARuleGovernsIsGivenNothing() throws Exception {
+    Node testNode = addClosedFolder("TestNode");
+    Node ruled = addVersionedFile(testNode.addNode("ruled-at-restore", "nt:folder"), "document");
+    session.save();
+    trashService.keepReadAccess(ruled, "mary");
+    trashService.keepSpaceShare(ruled, "/spaces/shared");
+    session.save();
+    container.getComponentInstanceOfType(DocumentAccessRuleService.class).addPlugin(new DocumentAccessRulePlugin() {
+      @Override
+      public String getRefusalCode(String workspace, String path) {
+        return path.contains("/ruled-at-restore/") ? "ruled" : null;
+      }
+    });
+    IShareDocumentService shareDocumentService = mock(IShareDocumentService.class);
+    container.registerComponentInstance(IShareDocumentService.class, shareDocumentService);
+    try {
+      trashService.giveKeptAccess(COLLABORATION_WS, ruled.getUUID());
+    } finally {
+      container.unregisterComponent(IShareDocumentService.class);
+    }
+    Session saved = repository.getSystemSession(COLLABORATION_WS);
+    try {
+      Node savedDocument = (Node) saved.getItem(ruled.getPath());
+      assertFalse(reads(savedDocument, "mary"));
+      assertFalse(savedDocument.isNodeType(TrashService.EXO_RESTORE_ACCESS));
+    } finally {
+      saved.logout();
+    }
+    verifyNoInteractions(shareDocumentService);
+    testNode.remove();
     session.save();
   }
 

@@ -42,6 +42,7 @@ import org.exoplatform.ecm.utils.permission.PermissionUtil;
 import org.exoplatform.services.cache.CacheService;
 import org.exoplatform.services.cache.ExoCache;
 import org.exoplatform.services.cms.documents.TrashService;
+import org.exoplatform.services.cms.documents.security.DocumentSpaceGuard;
 import org.exoplatform.services.cms.impl.Utils;
 import org.exoplatform.services.cms.jcrext.activity.ActivityCommonService;
 import org.exoplatform.services.cms.link.LinkManager;
@@ -414,10 +415,17 @@ public class TrashServiceImpl implements TrashService {
    * writers that skipped them give them to a document out of the trash. An
    * identity that already reads it keeps the permissions it has, and another
    * gets the read added to the ones it has. What it kept is forgotten last,
-   * once all is given.
+   * once all is given, or at once when an application's rule alone gives access
+   * to the node: the rule may be more recent than what it kept.
    */
   private void giveKeptAccess(Node node) throws Exception {
+    String ruleRefusal = DocumentSpaceGuard.getInstance().getAccessRuleRefusal(node);
     checkOut(node);
+    if (ruleRefusal != null) {
+      node.removeMixin(EXO_RESTORE_ACCESS);
+      node.getSession().save();
+      return;
+    }
     for (String reader : readValues(node, RESTORE_READERS)) {
       List<String> permissions = new ArrayList<>(((ExtendedNode) node).getACL().getPermissions(reader));
       if (!permissions.contains(PermissionType.READ)) {
