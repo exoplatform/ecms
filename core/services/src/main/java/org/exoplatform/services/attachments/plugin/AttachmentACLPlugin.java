@@ -20,7 +20,15 @@ import org.exoplatform.container.component.BaseComponentPlugin;
 import org.exoplatform.services.security.Identity;
 
 /**
- * A plugin that will be used by AttachmentService to check ACL of attachments
+ * A plugin that will be used by AttachmentService to check ACL of attachments.
+ * An add-on with an entity type of its own either extends this class, giving
+ * {@code getEntityType}, {@code canView}, {@code canEdit} and
+ * {@code canDetach} ({@code canAttach} answers with {@code canEdit} unless
+ * overridden), and registers it on {@code AttachmentService} as a component
+ * plugin with the set-method {@code addACLPlugin}, or provides a portal
+ * {@code AclPlugin} of the same object type. Until one of the two covers the
+ * type, its files stay listed and no user attaches a document to an entity of
+ * that type or detaches one.
  */
 public abstract class AttachmentACLPlugin extends BaseComponentPlugin {
 
