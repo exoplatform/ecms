@@ -34,9 +34,11 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import javax.jcr.AccessDeniedException;
+import javax.jcr.ItemNotFoundException;
 import javax.jcr.Node;
 import javax.jcr.RepositoryException;
 import javax.jcr.Session;
@@ -55,6 +57,7 @@ import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.access.AccessControlEntry;
 import org.exoplatform.services.jcr.access.AccessControlList;
 import org.exoplatform.services.jcr.access.PermissionType;
 import org.exoplatform.services.jcr.config.RepositoryEntry;
@@ -121,6 +124,8 @@ public class ShareDocumentServiceTest {
 
   private ManageableRepository                                         repository;
 
+  private org.exoplatform.services.cms.documents.security.DocumentGrantOperation grantOperation;
+
   /** The service as it runs, with no method stubbed, for the trash guards */
   private ShareDocumentService                                         plainShareDocumentService;
 
@@ -136,6 +141,16 @@ public class ShareDocumentServiceTest {
                                                         activityManager,
                                                         spaceService,
                                                         sessionProviderService));
+    // The document's space allows every grant: these tests pin the read check
+    org.exoplatform.services.cms.documents.security.DocumentSpaceGuard guard = org.mockito.Mockito.mock(org.exoplatform.services.cms.documents.security.DocumentSpaceGuard.class);
+    grantOperation = org.mockito.Mockito.mock(org.exoplatform.services.cms.documents.security.DocumentGrantOperation.class);
+    org.mockito.Mockito.lenient()
+                         .when(guard.newGrantOperation(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                         .thenReturn(grantOperation);
+    org.mockito.Mockito.lenient()
+                         .when(grantOperation.canGrant(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                         .thenReturn(true);
+    org.mockito.Mockito.doReturn(guard).when(shareDocumentService).getDocumentSpaceGuard();
     doReturn(true).when(shareDocumentService).canRead(SHARER, WORKSPACE, READABLE_ID);
     doReturn(false).when(shareDocumentService).canRead(SHARER, WORKSPACE, UNREADABLE_ID);
 
@@ -170,7 +185,12 @@ public class ShareDocumentServiceTest {
                                                          identityManager,
                                                          activityManager,
                                                          spaceService,
-                                                         sessionProviderService);
+                                                         sessionProviderService) {
+      @Override
+      protected org.exoplatform.services.cms.documents.security.DocumentSpaceGuard getDocumentSpaceGuard() {
+        return guard;
+      }
+    };
 
     Space space = new Space();
     space.setGroupId("/spaces/team");
@@ -292,6 +312,128 @@ public class ShareDocumentServiceTest {
     verify(trashedDocument).save();
     verify(trashService, never()).keepSpaceShare(eq(liveDocument), anyString());
     verify(posterSession).logout();
+  }
+
+  /**
+   * The restore of a document in the trash shares it with the spaces kept on
+   * it as the system: a space the document's space refuses is not kept, though
+   * the poster reads the document. Mutant: keeping it without the decision
+   * shares the document at its restore for a refused sharer.
+   */
+  @Test
+  public void testADocumentOfTheTrashKeepsNoSpaceItsOwnSpaceRefusesTheSharer() throws Exception {
+    ShareDocumentService service = spy(plainShareDocumentService);
+    // john reads both files: the space's decision decides alone
+    doReturn(true).when(service).canRead("john", WORKSPACE, "trashed-id");
+    doReturn(true).when(service).canRead("john", WORKSPACE, "live-id");
+    ExtendedSession systemSession = activityFiles("trashed-id", "live-id");
+    ExoSocialActivity sharedActivity = sharedActivity("1");
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Groups/spaces/source/old.docx", "trashed-id");
+    when(systemSession.getNodeByIdentifier("trashed-id")).thenReturn(trashedDocument);
+    when(grantOperation.canGrant(trashedDocument, "*:" + SPACE_GROUP)).thenReturn(false);
+    liveDocumentShared(service, systemSession, "live-id");
+    conversationReading("john", "trashed-id");
+
+    service.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(grantOperation).canGrant(trashedDocument, "*:" + SPACE_GROUP);
+    verify(trashService, never()).keepSpaceShare(any(Node.class), anyString());
+    assertEquals("live-link-uuid", sharedActivity.getTemplateParams().get("Shared_id"));
+  }
+
+  /**
+   * A space whose own READ entry the document in the trash holds is due no
+   * grant: it is neither decided nor kept, and the restore leaves its entry in
+   * place. Mutant: keeping it shares the document again with a space whose
+   * entry was removed since.
+   */
+  @Test
+  public void testASpaceTheDocumentOfTheTrashHoldsIsNeitherDecidedNorKept() throws Exception {
+    ShareDocumentService service = spy(plainShareDocumentService);
+    doReturn(true).when(service).canRead("john", WORKSPACE, "trashed-id");
+    doReturn(true).when(service).canRead("john", WORKSPACE, "live-id");
+    ExtendedSession systemSession = activityFiles("trashed-id", "live-id");
+    ExoSocialActivity sharedActivity = sharedActivity("1");
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Groups/spaces/source/old.docx", "trashed-id");
+    holdSpaceEntry(trashedDocument);
+    when(systemSession.getNodeByIdentifier("trashed-id")).thenReturn(trashedDocument);
+    liveDocumentShared(service, systemSession, "live-id");
+    conversationReading("john", "trashed-id");
+
+    service.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(grantOperation, never()).canGrant(eq(trashedDocument), anyString());
+    verify(trashService, never()).keepSpaceShare(any(Node.class), anyString());
+    assertEquals("live-link-uuid", sharedActivity.getTemplateParams().get("Shared_id"));
+  }
+
+  /**
+   * The shortcut holds the space's entry, its document in the trash does not:
+   * the document's space decides, and the space is kept on the document where
+   * it allows it. Mutant: what the shortcut holds read as the document's
+   * decides nothing and keeps nothing, so the restore never shares it.
+   */
+  @Test
+  public void testASpaceOnlyTheShortcutHoldsIsDecidedAndKeptOnItsDocumentInTheTrash() throws Exception {
+    ShareDocumentService service = spy(plainShareDocumentService);
+    doReturn(true).when(service).canRead("john", WORKSPACE, "shortcut-id");
+    ExtendedSession systemSession = activityFiles("shortcut-id");
+    ExoSocialActivity sharedActivity = sharedActivity("1");
+    ExtendedNode shortcut = shortcut(systemSession, "shortcut-id", service);
+    holdSpaceEntry(shortcut);
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Groups/spaces/source/report.docx", "report-id");
+    when(linkManager.getTarget(shortcut, true)).thenReturn(trashedDocument);
+    conversationReading("john", "report-id");
+
+    service.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(grantOperation).canGrant(trashedDocument, "*:" + SPACE_GROUP);
+    verify(trashService).keepSpaceShare(trashedDocument, SPACE_GROUP);
+  }
+
+  /**
+   * The document in the trash holds the space's entry, its shortcut does not:
+   * the space is neither decided nor kept.
+   */
+  @Test
+  public void testASpaceTheTrashedDocumentOfAShortcutHoldsIsNeitherDecidedNorKept() throws Exception {
+    ShareDocumentService service = spy(plainShareDocumentService);
+    doReturn(true).when(service).canRead("john", WORKSPACE, "shortcut-id");
+    ExtendedSession systemSession = activityFiles("shortcut-id");
+    ExoSocialActivity sharedActivity = sharedActivity("1");
+    ExtendedNode shortcut = shortcut(systemSession, "shortcut-id", service);
+    ExtendedNode trashedDocument = trashedDocument("/Trash/Groups/spaces/source/report.docx", "report-id");
+    holdSpaceEntry(trashedDocument);
+    when(linkManager.getTarget(shortcut, true)).thenReturn(trashedDocument);
+    conversationReading("john", "report-id");
+
+    service.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(grantOperation, never()).canGrant(any(), anyString());
+    verify(trashService, never()).keepSpaceShare(any(Node.class), anyString());
+  }
+
+  /**
+   * A shortcut whose document can't be read shares nothing, and the activity's
+   * other files are still shared. The sharer's read check, stubbed here, already
+   * refuses such a shortcut: this is the document gone between the two reads.
+   */
+  @Test
+  public void testAShortcutWhoseDocumentIsGoneLeavesTheOtherFilesShared() throws Exception {
+    ShareDocumentService service = spy(plainShareDocumentService);
+    doReturn(true).when(service).canRead("john", WORKSPACE, "shortcut-id");
+    doReturn(true).when(service).canRead("john", WORKSPACE, "live-id");
+    ExtendedSession systemSession = activityFiles("shortcut-id", "live-id");
+    ExoSocialActivity sharedActivity = sharedActivity("1");
+    ExtendedNode shortcut = shortcut(systemSession, "shortcut-id", service);
+    when(linkManager.getTarget(shortcut, true)).thenThrow(new ItemNotFoundException("gone"));
+    liveDocumentShared(service, systemSession, "live-id");
+
+    service.shareDocumentActivityToSpace(sharedActivity);
+
+    verify(service, never()).publishDocumentToSpace(anyString(), eq(shortcut), anyString(), anyString(), anyBoolean());
+    verify(activityManager).updateActivity(sharedActivity);
+    assertEquals("live-link-uuid", sharedActivity.getTemplateParams().get("Shared_id"));
   }
 
   /**
@@ -511,6 +653,14 @@ public class ShareDocumentServiceTest {
     }
     when(repository.login(WORKSPACE)).thenReturn(session);
     return session;
+  }
+
+  /** Gives a node the space's READ entry, on an access list of its own */
+  private void holdSpaceEntry(ExtendedNode node) throws Exception {
+    when(node.isNodeType("exo:privilegeable")).thenReturn(true);
+    when(node.getACL()).thenReturn(new AccessControlList("root",
+                                                         List.of(new AccessControlEntry("*:" + SPACE_GROUP,
+                                                                                        PermissionType.READ))));
   }
 
   /** A document of the trash of the given identifier */
