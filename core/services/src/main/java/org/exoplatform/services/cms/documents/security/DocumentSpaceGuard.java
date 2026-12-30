@@ -346,6 +346,9 @@ public class DocumentSpaceGuard {
       return path;
     }
     Node trashHome = trashService.getTrashHomeNode();
+    if (trashHome == null && trashService.isInTrash(document)) {
+      throw new RepositoryException("The recycle bin can't be read");
+    }
     for (String root : new String[] { trashHome == null ? null : trashHome.getPath(), QUARANTINE_ROOT }) {
       if (root != null && path.startsWith(root + "/")) {
         String restoredPath = root + "/" + StringUtils.substringBefore(path.substring(root.length() + 1), "/");
@@ -363,15 +366,13 @@ public class DocumentSpaceGuard {
    * @param workspace the node's workspace
    * @param path the node trashed or quarantined, directly under its root
    * @return its restore path, or null when it carries none
-   * @throws RepositoryException when the node cannot be read
+   * @throws RepositoryException when the node cannot be read, or is gone since
+   *           its path was read, restored for example
    */
   protected String getRestorePath(String workspace, String path) throws RepositoryException {
     SessionProvider systemProvider = SessionProvider.createSystemProvider();
     try {
       Session session = systemProvider.getSession(workspace, repositoryService.getCurrentRepository());
-      if (!session.itemExists(path)) {
-        return null;
-      }
       Node node = (Node) session.getItem(path);
       return node.hasProperty(EXO_RESTORE_PATH) ? node.getProperty(EXO_RESTORE_PATH).getString() : null;
     } finally {

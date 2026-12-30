@@ -36,6 +36,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import javax.jcr.AccessDeniedException;
+import javax.jcr.PathNotFoundException;
 import javax.jcr.Property;
 import javax.jcr.RepositoryException;
 import javax.jcr.Workspace;
@@ -53,8 +54,10 @@ import org.exoplatform.services.cms.BasePath;
 import org.exoplatform.services.cms.documents.TrashService;
 import org.exoplatform.services.cms.link.LinkManager;
 import org.exoplatform.services.jcr.RepositoryService;
+import org.exoplatform.services.jcr.config.RepositoryEntry;
 import org.exoplatform.services.jcr.core.ExtendedNode;
 import org.exoplatform.services.jcr.core.ExtendedSession;
+import org.exoplatform.services.jcr.core.ManageableRepository;
 import org.exoplatform.services.jcr.ext.hierarchy.NodeHierarchyCreator;
 import org.exoplatform.social.core.space.model.Space;
 import org.exoplatform.social.core.space.spi.SpaceService;
@@ -414,6 +417,32 @@ public class DocumentSpaceGuardTest {
     assertThrows(RepositoryException.class, () -> guard.getAccessRuleRefusal(document));
     assertEquals(DocumentSpaceGuard.ACCESS_MANAGEMENT_LIMITED, guard.getAccessListChangeRefusal(document, "mary", null));
     assertFalse(guard.newGrantOperation("mary", DocumentGrantOperation.SOURCE_TASK).canGrant(document, "john"));
+  }
+
+  @Test
+  public void testARuleIsNotDecidedWhenTheBinCannotBeRead() throws Exception {
+    addRule();
+    ExtendedNode trashed = node("/Trash/a.docx");
+    when(trashService.isInTrash(trashed)).thenReturn(true);
+    when(trashService.getTrashHomeNode()).thenReturn(null);
+
+    assertThrows(RepositoryException.class, () -> guard.getAccessRuleRefusal(trashed));
+    assertFalse(guard.newGrantOperation("mary", DocumentGrantOperation.SOURCE_TASK).canGrant(trashed, "john"));
+    assertEquals(RULE_CODE, guard.getAccessRuleRefusal(node(RULED_PATH)));
+  }
+
+  @Test
+  public void testARestorePathThatCannotBeReadIsNotDecided() throws Exception {
+    ManageableRepository repository = mock(ManageableRepository.class);
+    when(repository.getConfiguration()).thenReturn(mock(RepositoryEntry.class));
+    ExtendedSession session = mock(ExtendedSession.class);
+    when(repository.getSystemSession("collaboration")).thenReturn(session);
+    when(repositoryService.getCurrentRepository()).thenReturn(repository);
+    when(session.getItem("/Trash/gone.docx")).thenThrow(new PathNotFoundException("gone"));
+    when(session.getItem("/Trash/a.docx")).thenThrow(new RepositoryException("unreadable"));
+
+    assertThrows(PathNotFoundException.class, () -> guard.getRestorePath("collaboration", "/Trash/gone.docx"));
+    assertThrows(RepositoryException.class, () -> guard.getRestorePath("collaboration", "/Trash/a.docx"));
   }
 
   private ExtendedNode nodeInWorkspace(String path) throws Exception {
