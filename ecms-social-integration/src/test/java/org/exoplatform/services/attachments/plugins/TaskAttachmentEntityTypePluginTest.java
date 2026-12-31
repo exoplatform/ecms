@@ -344,6 +344,7 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
    */
   public void testTaskCreatorCanReadTheAttachmentAndItsSymlink() throws Exception {
     Fixture fixture = new Fixture("requester");
+    when(fixture.taskService.isCreatorAccessKept(7)).thenReturn(true);
     Set<String> participators = new HashSet<>(List.of("member:/spaces/alpha"));
     when(fixture.projectService.getParticipator(3L)).thenReturn(participators);
 
@@ -395,8 +396,8 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
 
   /**
    * A creator the registry does not hold (not logged in) is resolved through
-   * the authenticator; a creator nobody can resolve is granted, since the ACL
-   * plugin admits them whatever their memberships.
+   * the authenticator; a creator nobody can resolve has no membership, and is
+   * granted the file of a task that keeps their access.
    */
   public void testCreatorMembershipsComeFromTheAuthenticatorWhenNotRegistered() throws Exception {
     Fixture fixture = new Fixture("offline", null);
@@ -409,6 +410,7 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
     verify(fixture.node, never()).setPermission(eq("offline"), any());
 
     Fixture unresolved = new Fixture("unknown", null);
+    when(unresolved.taskService.isCreatorAccessKept(7)).thenReturn(true);
     when(unresolved.projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha")));
 
     unresolved.plugin.getlinkedAttachments("task", 7, "file-id");
@@ -417,10 +419,108 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
   }
 
   /**
+   * A creator outside the space of the task's project no longer views the
+   * task, so the file attached to it is not granted to them (EXO-97360).
+   * Mutant: granting the creator whatever their rights on the task.
+   */
+  public void testCreatorOutsideTheSpaceGetsNoGrant() throws Exception {
+    Fixture fixture = newSpaceFixture(new Identity("maker"));
+
+    List<String> linked = fixture.plugin.getlinkedAttachments("task", 7, "file-id");
+
+    assertEquals(List.of("link-id"), linked);
+    verify(fixture.node).setPermission(eq("member:/spaces/alpha"), aryEq(new String[] { PermissionType.READ }));
+    verify(fixture.node, never()).setPermission(eq("maker"), any());
+    verify(fixture.linkNode, never()).setPermission(eq("maker"), any());
+
+    Fixture unresolved = newSpaceFixture(null);
+    unresolved.plugin.getlinkedAttachments("task", 7, "file-id");
+    verify(unresolved.node, never()).setPermission(eq("maker"), any());
+  }
+
+  /**
+   * A creator outside the space whose task keeps their access, as the
+   * requester of a process request, reads the file and its symlink. Mutant:
+   * leaving the kept access out.
+   */
+  public void testCreatorOutsideTheSpaceWithKeptAccessIsGranted() throws Exception {
+    Fixture fixture = newSpaceFixture(new Identity("maker"));
+    when(fixture.taskService.isCreatorAccessKept(7)).thenReturn(true);
+
+    fixture.plugin.getlinkedAttachments("task", 7, "file-id");
+
+    verify(fixture.node).setPermission(eq("maker"), aryEq(new String[] { PermissionType.READ }));
+    verify(fixture.linkNode).setPermission(eq("maker"), aryEq(new String[] { PermissionType.READ }));
+  }
+
+  /**
+   * A right that can end grants nothing personal, as the grant would outlive
+   * it: here the creator, a member of the space, whom no participant covers.
+   * Mutants: granting whoever edits the task, or leaving the managers out of
+   * the project's space.
+   */
+  public void testCreatorWhoseRightCanEndGetsNoGrant() throws Exception {
+    Fixture fixture = newSpaceFixture(new Identity("maker", List.of(new MembershipEntry("/spaces/alpha", "member"))));
+    when(fixture.projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("helper")));
+
+    fixture.plugin.getlinkedAttachments("task", 7, "file-id");
+
+    verify(fixture.node).setPermission(eq("helper"), aryEq(new String[] { PermissionType.READ }));
+    verify(fixture.node, never()).setPermission(eq("maker"), any());
+  }
+
+  /**
+   * On a project that names no space, no change of membership or assignment
+   * ends the creator's rights, and they are granted the file. Mutant: granting
+   * only a kept access.
+   */
+  public void testCreatorOnAProjectWithNoSpaceIsGranted() throws Exception {
+    Fixture fixture = new Fixture("maker");
+    fixture.project.setManager(new HashSet<>(Set.of("owner")));
+    when(fixture.projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("helper")));
+
+    fixture.plugin.getlinkedAttachments("task", 7, "file-id");
+
+    verify(fixture.node).setPermission(eq("maker"), aryEq(new String[] { PermissionType.READ }));
+  }
+
+  /**
+   * A creator the managers name, on a project a space only participates in,
+   * manages it from outside that space, and is granted the file. Mutant:
+   * refusing as soon as a participant names a space.
+   */
+  public void testCreatorManagingAProjectASpaceParticipatesInIsGranted() throws Exception {
+    Fixture fixture = newSpaceFixture(new Identity("maker"));
+    fixture.project.setManager(new HashSet<>(Set.of("maker")));
+
+    fixture.plugin.getlinkedAttachments("task", 7, "file-id");
+
+    verify(fixture.node).setPermission(eq("maker"), aryEq(new String[] { PermissionType.READ }));
+    verify(fixture.linkNode).setPermission(eq("maker"), aryEq(new String[] { PermissionType.READ }));
+  }
+
+  /**
+   * @param creator the creator's security identity, null for a user nobody
+   *          resolves
+   * @return a task created by "maker", in a project of the space alpha
+   */
+  private static Fixture newSpaceFixture(Identity creator) throws Exception {
+    Fixture fixture = new Fixture("maker", creator);
+    fixture.project.setManager(new HashSet<>(Set.of("manager:/spaces/alpha")));
+    fixture.project.setParticipator(new HashSet<>(Set.of("member:/spaces/alpha")));
+    when(fixture.projectService.getParticipator(3L)).thenReturn(new HashSet<>(List.of("member:/spaces/alpha")));
+    return fixture;
+  }
+
+  /**
    * A task of project 3 whose attachment "file-id" sits in a personal drive,
    * so that the plugin creates the symlink "link-id" in the space's Documents
    */
   private static class Fixture {
+    final TaskService                    taskService    = mock(TaskService.class);
+
+    final ProjectDto                     project        = new ProjectDto();
+
     final ProjectService                 projectService = mock(ProjectService.class);
 
     final NodeImpl                       node           = mock(NodeImpl.class);
@@ -456,7 +556,6 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
 
     Fixture(String taskCreator, Identity creatorIdentity, boolean grantAllowed) throws Exception {
       this.grantAllowed = grantAllowed;
-      TaskService taskService = mock(TaskService.class);
       NodeHierarchyCreator nodeHierarchyCreator = mock(NodeHierarchyCreator.class);
       RepositoryService repositoryService = mock(RepositoryService.class);
       SessionProviderService sessionProviderService = mock(SessionProviderService.class);
@@ -473,7 +572,6 @@ public class TaskAttachmentEntityTypePluginTest extends TestCase {
       TaskDto task = new TaskDto();
       task.setId(7);
       task.setCreatedBy(taskCreator);
-      ProjectDto project = new ProjectDto();
       project.setId(3);
       StatusDto status = new StatusDto();
       status.setProject(project);

@@ -103,17 +103,18 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
     SessionProvider sessionProvider = sessionProviderService.getSessionProvider(null);
     try {
       TaskDto task = taskService.getTask(entityId);
-      // The task creator views the task's attachments (TaskAttachmentACLPlugin) even
-      // outside the project's space, so the file is made readable for them as for the
-      // project participants, when no participant identity already covers them: a
-      // creator who reads through a participant group keeps reading through it, and
-      // no personal entry outlives that membership. The assignee and the coworkers,
-      // admitted by the same rule, are not granted here: they change over the task's
-      // life, and a grant taken when the file is linked would have to be revoked with
-      // them.
+      // The task creator may view the task's attachments (TaskAttachmentACLPlugin)
+      // from outside the project's space, as the requester of a process request, so
+      // the file is made readable for them as for the project participants, when no
+      // change of membership or assignment ends that right and no participant identity
+      // already covers them: a creator who reads through a participant group keeps
+      // reading through it, and no personal entry outlives that membership. The
+      // assignee and the coworkers, admitted by the same rule, are not granted here:
+      // they change over the task's life, and a grant taken when the file is linked
+      // would have to be revoked with them.
       Set<String> taskPermittedIdentities = new HashSet<>(projectService.getParticipator(task.getStatus().getProject().getId()));
       String taskCreator = task.getCreatedBy();
-      if (StringUtils.isBlank(taskCreator) || isCoveredBy(taskCreator, taskPermittedIdentities)) {
+      if (StringUtils.isBlank(taskCreator) || !isCreatorGrantDue(task, taskPermittedIdentities)) {
         taskCreator = null;
       } else {
         taskPermittedIdentities.add(taskCreator);
@@ -214,18 +215,44 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
   }
 
   /**
-   * Checks whether a user already reads what a set of identities reads: the
-   * user is one of them, or holds one of the memberships among them
+   * Tells whether the creator of a task needs a read grant of their own on its
+   * files: no identity already granted covers them, and they view the task by a
+   * right that no change of membership or assignment ends, since the grant is
+   * not revoked: the project names no space, or its managers name the creator
+   * and no space, or the task keeps its creator's access
+   * ({@link TaskService#isCreatorAccessKept(long)}).
    *
-   * @param user a user name
-   * @param identities user names, 'type:/group' memberships or '/group' ids
-   * @return true when one of the identities covers the user; false when none
-   *         does, or when the user's identity can't be resolved
+   * @param task the task, with a creator
+   * @param identities the identities granted on the files
+   * @return true when the creator is to be granted
    */
-  private boolean isCoveredBy(String user, Set<String> identities) {
-    if (identities.contains(user)) {
-      return true;
-    }
+  private boolean isCreatorGrantDue(TaskDto task, Set<String> identities) {
+    Set<String> managers = task.getStatus().getProject().getManager();
+    boolean namedOrNoSpace = !namesSpace(managers)
+                             && (!namesSpace(identities) || managers != null && managers.contains(task.getCreatedBy()));
+    return !isCoveredBy(resolveIdentity(task.getCreatedBy()), identities)
+        && (namedOrNoSpace || taskService.isCreatorAccessKept(task.getId()));
+  }
+
+  /**
+   * Tells whether the permissions of a project name a space.
+   *
+   * @param permissions the managers or the participants of the project,
+   *          possibly null
+   * @return true when one of them is a membership of a space
+   */
+  private boolean namesSpace(Set<String> permissions) {
+    return permissions != null && permissions.stream().anyMatch(permission -> permission.contains(":/spaces/"));
+  }
+
+  /**
+   * Reads the memberships of a user, signed in or not.
+   *
+   * @param user the user name
+   * @return the user with their memberships, with none when nobody can resolve
+   *         them
+   */
+  private Identity resolveIdentity(String user) {
     Identity identity = identityRegistry.getIdentity(user);
     if (identity == null) {
       try {
@@ -234,8 +261,20 @@ public class TaskAttachmentEntityTypePlugin extends AttachmentEntityTypePlugin {
         LOG.warn("Can't resolve the memberships of user {}", user, e);
       }
     }
-    if (identity == null) {
-      return false;
+    return identity == null ? new Identity(user) : identity;
+  }
+
+  /**
+   * Checks whether a user already reads what a set of identities reads: the
+   * user is one of them, or holds one of the memberships among them
+   *
+   * @param identity the user, with their memberships
+   * @param identities user names, 'type:/group' memberships or '/group' ids
+   * @return true when one of the identities covers the user
+   */
+  private boolean isCoveredBy(Identity identity, Set<String> identities) {
+    if (identities.contains(identity.getUserId())) {
+      return true;
     }
     for (String permittedIdentity : identities) {
       MembershipEntry entry = permittedIdentity.startsWith("/") ? new MembershipEntry(permittedIdentity)

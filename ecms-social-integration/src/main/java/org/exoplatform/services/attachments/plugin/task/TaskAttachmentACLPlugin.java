@@ -63,6 +63,18 @@ public class TaskAttachmentACLPlugin extends AttachmentACLPlugin {
     return isProjectParticipant(userIdentityId, entityType, entityId);
   }
 
+  /**
+   * Tells whether a user may reach the files of a task: allowed to edit the
+   * task, as its creator is while a member of the space of its project, or its
+   * creator outside that space when the task keeps its creator's access
+   * ({@link TaskService#isCreatorAccessKept(long)}), as a process request does
+   * for its requester.
+   *
+   * @param userIdentityId the social identity id of the user
+   * @param entityType the type of the entity the files are attached to
+   * @param entityId the id of the task
+   * @return true when the user may reach the files of the task
+   */
   private boolean isProjectParticipant(long userIdentityId, String entityType, String entityId) {
     if (!entityType.equals(TASK_ATTACHMENT_TYPE)) {
       throw new IllegalArgumentException("Entity type must be" + TASK_ATTACHMENT_TYPE);
@@ -81,7 +93,8 @@ public class TaskAttachmentACLPlugin extends AttachmentACLPlugin {
       TaskDto task = taskService.getTask(Long.parseLong(entityId));
       Identity identity = identityManager.getIdentity(String.valueOf(userIdentityId));
       isParticipant = TaskUtil.hasEditPermission(taskService, task)
-          || (task.getCreatedBy() != null && task.getCreatedBy().equals(identity.getRemoteId()));
+          || (task.getCreatedBy() != null && task.getCreatedBy().equals(identity.getRemoteId())
+              && taskService.isCreatorAccessKept(task.getId()));
     } catch (EntityNotFoundException e) {
       LOG.error("Can not find task with ID: " + entityId);
     }
