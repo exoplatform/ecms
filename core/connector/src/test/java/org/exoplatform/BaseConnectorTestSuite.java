@@ -27,6 +27,7 @@ import org.exoplatform.commons.testing.ConfigTestCase;
 import org.exoplatform.wcm.connector.FileUploadHandlerTest;
 import org.exoplatform.wcm.connector.RequestContentTypeTest;
 import org.exoplatform.wcm.connector.collaboration.DocumentEditorsRESTServiceTest;
+import org.exoplatform.wcm.connector.collaboration.RenameConnectorNodeNameTest;
 import org.exoplatform.wcm.connector.collaboration.RenameConnectorTest;
 import org.exoplatform.wcm.connector.collaboration.DownloadConnectorTest;
 import org.exoplatform.wcm.connector.collaboration.RESTImagesRendererServiceTest;
@@ -58,6 +59,7 @@ import org.exoplatform.wcm.connector.viewer.PDFViewerRESTServiceTest;
   FileUploadHandlerTest.class,
   RequestContentTypeTest.class,
   RenameConnectorTest.class,
+  RenameConnectorNodeNameTest.class,
 })
 @ConfigTestCase(BaseConnectorTestCase.class)
 public class BaseConnectorTestSuite extends BaseExoContainerTestSuite {
