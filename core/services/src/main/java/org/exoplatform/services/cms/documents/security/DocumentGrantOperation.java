@@ -78,16 +78,23 @@ public class DocumentGrantOperation {
    * @param document the document the grant gives access to
    * @param target the identity the grant gives access to, as written on the
    *          access list
-   * @return true when the grant may be written; false when the document's
-   *         space refuses it, which is logged as a skipped grant
+   * @return true when the grant may be written; false when an application's
+   *         rule alone gives access to the document or the document's space
+   *         refuses it, which is logged as a skipped grant
    */
   public boolean canGrant(Node document, String target) {
     Space space;
     String documentId = getDocumentId(document);
+    String ruleRefusal;
     try {
+      ruleRefusal = guard.getAccessRuleRefusal(document);
       space = guard.getDocumentSpace(document);
     } catch (Exception e) {
       LOG.warn("Grant of document {} to {} skipped: the document's space could not be read", documentId, target, e);
+      return false;
+    }
+    if (ruleRefusal != null) {
+      SpaceSecurityAudit.grantSkipped(space == null ? 0 : space.getSpaceId(), documentId, target, source);
       return false;
     }
     if (space == null) {

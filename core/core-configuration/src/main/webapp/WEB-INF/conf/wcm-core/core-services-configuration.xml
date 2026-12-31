@@ -62,6 +62,10 @@
     </component>
 
     <component>
+        <type>org.exoplatform.services.cms.documents.security.DocumentAccessRuleService</type>
+    </component>
+
+    <component>
         <key>org.exoplatform.services.cms.link.NodeFinder</key>
         <type>org.exoplatform.services.cms.link.impl.NodeFinderImpl</type>
     </component>
